@@ -386,7 +386,7 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
 
   const fullName = captureAfterLabel(
     flat,
-    /ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}?)(?=\s+(?:Cra|Carrera|Calle|Cl\.|Av\.|Avenida|CARRERA|Telf|Tel\.|FINAL_ORDER|Tienda|Orden|#)|$)/i,
+    /ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}?)(?=\s+(?:Cra|Carrera|Calle|Cl\.|Av\.|Avenida|CARRERA|Centro|Comercial|Barrio|Condominio|RECLAMA|Telf|Tel\.|FINAL_ORDER|Tienda|Orden|#)|$)/i,
   ) || captureAfterLabel(flat, /ORDEN\s*PARA\s*:?\s*([^\n]+)/i);
 
   const { firstName, lastName } = splitPersonName(fullName);
