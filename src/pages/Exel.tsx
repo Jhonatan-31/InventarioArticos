@@ -49,6 +49,7 @@ import { findColombiaCity } from '../data/colombia';
 
 const TRANSPORTS = ['Interrapidisimo', 'Coordinadora', 'Envia', 'TCC'] as const;
 type Transport = (typeof TRANSPORTS)[number];
+const DEFAULT_ADVISOR = 'Fernanda';
 
 type RefLineForm = {
   key: string;
@@ -108,7 +109,7 @@ function emptyForm(): FormState {
     lastName: '',
     phone: '',
     transport: '',
-    advisor: '',
+    advisor: DEFAULT_ADVISOR,
     shipStatus: 'Enviado',
     costPrice: '',
     salePrice: '',
@@ -145,6 +146,17 @@ function fabricationFromLines(lines: RefLineForm[], references: Reference[]) {
 function moneyNumber(value: string) {
   const digits = String(value || '').replace(/\D/g, '');
   return digits ? Number(digits) : 0;
+}
+
+/** Miles con punto (es-CO): 200000 → 200.000 */
+function formatThousands(value: string | number) {
+  const digits = String(value ?? '').replace(/\D/g, '');
+  if (!digits) return '';
+  return digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function moneyDigits(value: string) {
+  return String(value || '').replace(/\D/g, '');
 }
 
 function normalizeTransport(value: string) {
@@ -268,7 +280,7 @@ export function Exel() {
 
   const advisorOptions = useMemo(() => {
     const blocked = new Set(['lucid bot', 'luci bot']);
-    const names = new Set<string>();
+    const names = new Set<string>([DEFAULT_ADVISOR]);
     (data?.summary.orders || []).forEach((row) => {
       const name = row.advisor.trim();
       if (name && !blocked.has(name.toLowerCase())) names.add(name);
@@ -277,8 +289,13 @@ export function Exel() {
       const name = person.advisor.trim();
       if (name && !blocked.has(name.toLowerCase())) names.add(name);
     });
-    return Array.from(names).sort((a, b) => a.localeCompare(b, 'es'));
-  }, [data]);
+    if (form.advisor.trim()) names.add(form.advisor.trim());
+    return Array.from(names).sort((a, b) => {
+      if (a.toLowerCase() === DEFAULT_ADVISOR.toLowerCase()) return -1;
+      if (b.toLowerCase() === DEFAULT_ADVISOR.toLowerCase()) return 1;
+      return a.localeCompare(b, 'es');
+    });
+  }, [data, form.advisor]);
 
   useEffect(() => {
     if (!form.refLines.some((line) => line.referenceId)) return;
@@ -540,7 +557,7 @@ export function Exel() {
           lastName: result.suggested.lastName || current.lastName,
           phone: result.suggested.phone || result.person?.phone || current.phone,
           transport: normalizeTransport(result.suggested.transport) || current.transport,
-          advisor: result.suggested.advisor || current.advisor,
+          advisor: result.suggested.advisor || current.advisor || DEFAULT_ADVISOR,
           shipStatus: result.suggested.shipStatus,
           costPrice: String(fabricationFromLines(refLines, references) || result.suggested.costPrice || current.costPrice || ''),
           salePrice: String(result.suggested.salePrice || ''),
@@ -935,7 +952,14 @@ export function Exel() {
           </label>
           <label className="field">
             <span>Asesora</span>
-            <input value={form.advisor} onChange={(event) => setForm({ ...form, advisor: event.target.value })} />
+            <select
+              value={form.advisor || DEFAULT_ADVISOR}
+              onChange={(event) => setForm({ ...form, advisor: event.target.value })}
+            >
+              {advisorOptions.map((name) => (
+                <option key={name} value={name}>{name}</option>
+              ))}
+            </select>
           </label>
           <label className="field">
             <span>Estado de envío</span>
@@ -949,8 +973,10 @@ export function Exel() {
             <span>Precio fabricación</span>
             <input
               inputMode="numeric"
-              value={form.refLines.some((line) => line.referenceId) ? String(fabricationTotal || '') : form.costPrice}
-              onChange={(event) => setForm({ ...form, costPrice: event.target.value.replace(/\D/g, '') })}
+              value={form.refLines.some((line) => line.referenceId)
+                ? formatThousands(fabricationTotal || '')
+                : formatThousands(form.costPrice)}
+              onChange={(event) => setForm({ ...form, costPrice: moneyDigits(event.target.value) })}
               placeholder="0"
               readOnly={form.refLines.some((line) => line.referenceId)}
               title={form.refLines.some((line) => line.referenceId) ? 'Se calcula con las referencias y pares' : undefined}
@@ -958,11 +984,22 @@ export function Exel() {
           </label>
           <label className="field">
             <span>Precio venta</span>
-            <input inputMode="numeric" value={form.salePrice} onChange={(event) => setForm({ ...form, salePrice: event.target.value.replace(/\D/g, '') })} placeholder="0" required />
+            <input
+              inputMode="numeric"
+              value={formatThousands(form.salePrice)}
+              onChange={(event) => setForm({ ...form, salePrice: moneyDigits(event.target.value) })}
+              placeholder="0"
+              required
+            />
           </label>
           <label className="field">
             <span>Precio de envío</span>
-            <input inputMode="numeric" value={form.shippingPrice} onChange={(event) => setForm({ ...form, shippingPrice: event.target.value.replace(/\D/g, '') })} placeholder="0" />
+            <input
+              inputMode="numeric"
+              value={formatThousands(form.shippingPrice)}
+              onChange={(event) => setForm({ ...form, shippingPrice: moneyDigits(event.target.value) })}
+              placeholder="0"
+            />
           </label>
           <label className="field">
             <span>Fecha</span>
@@ -1217,7 +1254,14 @@ export function Exel() {
           </label>
           <label className="field">
             <span>Asesora</span>
-            <input value={form.advisor} onChange={(event) => setForm({ ...form, advisor: event.target.value })} />
+            <select
+              value={form.advisor || DEFAULT_ADVISOR}
+              onChange={(event) => setForm({ ...form, advisor: event.target.value })}
+            >
+              {advisorOptions.map((name) => (
+                <option key={name} value={name}>{name}</option>
+              ))}
+            </select>
           </label>
           <label className="field">
             <span>Estado de envío</span>
@@ -1231,8 +1275,10 @@ export function Exel() {
             <span>Precio fabricación</span>
             <input
               inputMode="numeric"
-              value={form.refLines.some((line) => line.referenceId) ? String(fabricationTotal || '') : form.costPrice}
-              onChange={(event) => setForm({ ...form, costPrice: event.target.value.replace(/\D/g, '') })}
+              value={form.refLines.some((line) => line.referenceId)
+                ? formatThousands(fabricationTotal || '')
+                : formatThousands(form.costPrice)}
+              onChange={(event) => setForm({ ...form, costPrice: moneyDigits(event.target.value) })}
               placeholder="0"
               readOnly={form.refLines.some((line) => line.referenceId)}
               title={form.refLines.some((line) => line.referenceId) ? 'Se calcula con las referencias y pares' : undefined}
@@ -1240,11 +1286,22 @@ export function Exel() {
           </label>
           <label className="field">
             <span>Precio venta</span>
-            <input inputMode="numeric" value={form.salePrice} onChange={(event) => setForm({ ...form, salePrice: event.target.value.replace(/\D/g, '') })} placeholder="0" required />
+            <input
+              inputMode="numeric"
+              value={formatThousands(form.salePrice)}
+              onChange={(event) => setForm({ ...form, salePrice: moneyDigits(event.target.value) })}
+              placeholder="0"
+              required
+            />
           </label>
           <label className="field">
             <span>Precio de envío</span>
-            <input inputMode="numeric" value={form.shippingPrice} onChange={(event) => setForm({ ...form, shippingPrice: event.target.value.replace(/\D/g, '') })} placeholder="0" />
+            <input
+              inputMode="numeric"
+              value={formatThousands(form.shippingPrice)}
+              onChange={(event) => setForm({ ...form, shippingPrice: moneyDigits(event.target.value) })}
+              placeholder="0"
+            />
           </label>
           <label className="field">
             <span>Fecha</span>
