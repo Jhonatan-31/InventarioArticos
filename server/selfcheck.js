@@ -256,6 +256,7 @@ try {
     colorsMatchCapture,
     mapCaptureShipStatus,
     matchCaptureCatalogReference,
+    normalizeCaptureText,
     parseOrderCaptureText,
     splitPersonName,
   } = await import('../src/orderCaptureParse.ts');
@@ -285,6 +286,11 @@ try {
   assert(/cartagena/i.test(captureCityLeak.city) && !/fecha/i.test(captureCityLeak.city), 'ciudad Cartagena sin Fecha');
   assert(/^bolivar$/i.test(captureCityLeak.department.trim()), 'departamento solo BOLIVAR');
   assert(captureCityLeak.firstName === 'ARMANDO RODRIGUEZ' && captureCityLeak.lastName === 'SUACHE', 'nombre 3 partes intacto');
+  // Prefijo de catálogo: "CARTAGENA" debe poder enlazar con "Cartagena de Indias"
+  assert(
+    normalizeCaptureText('Cartagena de Indias').startsWith(`${normalizeCaptureText(captureCityLeak.city)} `),
+    'CARTAGENA es prefijo de Cartagena de Indias',
+  );
   assert(captureVives.products.length === 2 && captureVives.products[0].code === 'VIVES', 'captura VIVES lee refs con /');
   assert(captureVives.products[0].size === '41' && captureVives.products[0].color.includes('ARENA'), 'captura VIVES lee talla y color');
   assert(canonicalizeCaptureModel('CALZADO VIVES') === 'VIVES', 'alias CALZADO VIVES → VIVES');

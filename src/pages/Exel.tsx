@@ -169,12 +169,24 @@ function findCityFromCapture(city: string, department: string) {
   const nCity = normalizeCaptureText(city);
   const nDept = normalizeCaptureText(department);
   if (!nCity) return null;
-  return COLOMBIA_CITIES.find((item) => {
+
+  const scored = COLOMBIA_CITIES.map((item) => {
     const ic = normalizeCaptureText(item.city);
     const id = normalizeCaptureText(item.department);
-    if (nDept) return ic === nCity && (id === nDept || id.includes(nDept) || nDept.includes(id));
-    return ic === nCity;
-  }) || null;
+    const deptOk = !nDept || id === nDept || id.includes(nDept) || nDept.includes(id);
+    if (!deptOk) return { item, score: 0 };
+    if (ic === nCity) return { item, score: 100 };
+    // Captura "CARTAGENA" → catálogo "Cartagena de Indias"
+    if (ic.startsWith(`${nCity} `) || nCity.startsWith(`${ic} `)) return { item, score: 80 };
+    if (ic.includes(nCity) || nCity.includes(ic)) return { item, score: 50 };
+    return { item, score: 0 };
+  }).filter((row) => row.score > 0);
+
+  scored.sort((a, b) => b.score - a.score);
+  if (!scored.length) return null;
+  // Con depto: prioriza el de mayor score; sin depto: solo exacto/prefijo fuerte
+  if (nDept) return scored[0].item;
+  return scored.find((row) => row.score >= 80)?.item || null;
 }
 
 function matchCaptureReference(references: Reference[], code: string, color: string, nameHint = '') {

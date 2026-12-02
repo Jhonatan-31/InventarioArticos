@@ -454,6 +454,29 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
       department = scrubLocationPart(cityLine[2]);
     }
   }
+  // PTO/CIUDAD/DEPTO (reclama en oficina) y último "Ciudad - Depto" antes de Fecha/Telf
+  if (!city) {
+    const pto = flat.match(/\bPTO\/([A-ZÁÉÍÓÚÑÜa-záéíóúñü .]+?)\/([A-ZÁÉÍÓÚÑÜa-záéíóúñü .]+?)(?:\/|$)/i);
+    if (pto) {
+      city = scrubLocationPart(pto[1]);
+      department = scrubLocationPart(pto[2]);
+    }
+  }
+  if (!city) {
+    const head = flat.split(/\b(?:Telf\.?|Fecha\s+de\s+la\s+Orden|FINAL_ORDER)\b/i)[0] || flat;
+    const pairs = [...head.matchAll(/([A-ZÁÉÍÓÚÑÜ][A-ZÁÉÍÓÚÑÜa-záéíóúñü .']{2,40}?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜ]{3,40})\b/g)];
+    for (let i = pairs.length - 1; i >= 0; i -= 1) {
+      let c = scrubLocationPart(pairs[i][1].replace(/,\s*$/, ''));
+      const bits = c.split(',').map((part) => part.trim()).filter(Boolean);
+      if (bits.length > 1) c = bits[bits.length - 1];
+      const d = scrubLocationPart(pairs[i][2]);
+      if (!c || !d) continue;
+      if (/^(oficina|reclama|en\s+oficina|fecha|orden|tipo|tienda)/i.test(c)) continue;
+      city = c;
+      department = d;
+      break;
+    }
+  }
   city = scrubLocationPart(city);
   department = scrubLocationPart(department);
 
