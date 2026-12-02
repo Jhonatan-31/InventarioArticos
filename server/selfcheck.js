@@ -248,6 +248,28 @@ try {
   api.deleteExcelOrder(luciUpdated.summary.orders[0].id);
 
   const {
+    SAMPLE_ORDER_CAPTURE_TEXT,
+    mapCaptureShipStatus,
+    parseOrderCaptureText,
+    splitPersonName,
+  } = await import('../src/orderCaptureParse.ts');
+  assert(splitPersonName('María Sandoval').firstName === 'María' && splitPersonName('María Sandoval').lastName === 'Sandoval', 'nombre 2 partes');
+  assert(splitPersonName('María Juana Sandoval').firstName === 'María Juana' && splitPersonName('María Juana Sandoval').lastName === 'Sandoval', 'nombre 3 partes');
+  assert(splitPersonName('María Juana Sandoval Vergel').firstName === 'María Juana' && splitPersonName('María Juana Sandoval Vergel').lastName === 'Sandoval Vergel', 'nombre 4 partes');
+  assert(mapCaptureShipStatus('EN PROCESAMIENTO') === 'Enviado', 'procesamiento → Enviado');
+  assert(mapCaptureShipStatus('INTENTO DE ENTREGA') === 'Problema', 'intento → Problema');
+  assert(mapCaptureShipStatus('ENTREGADO') === 'Entregado', 'entregado → Entregado');
+  assert(mapCaptureShipStatus('DEVOLUCION') === 'Devolución', 'devolución → Devolución');
+  const capture = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT);
+  assert(capture.firstName === 'José María' && capture.lastName === 'Díaz Sáenz', 'captura parte nombres correctamente');
+  assert(capture.phone === '3122675759', 'captura lee el celular');
+  assert(capture.guideNumber === '240067014985', 'captura lee la guía');
+  assert(capture.transport === 'Interrapidisimo', 'captura normaliza transportadora');
+  assert(capture.shipStatus === 'Enviado', 'captura mapea estatus a Enviado');
+  assert(capture.salePrice === 200000 && capture.shippingPrice === 29570, 'captura lee venta y envío');
+  assert(capture.products.length === 2 && capture.products[0].size === '41', 'captura lee referencias y tallas');
+
+  const {
     __setCarriersCacheForTests,
     buildTestCarriersBuffer,
     levelFromRate,

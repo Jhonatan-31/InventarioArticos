@@ -45,7 +45,10 @@ import { PageHeader } from '../components/PageHeader';
 import { StatusPill } from '../components/StatusPill';
 import { CityPicker } from '../components/CityPicker';
 import { Modal } from '../components/Modal';
-import { findColombiaCity } from '../data/colombia';
+import { OrderCaptureImport } from '../components/OrderCaptureImport';
+import { COLOMBIA_CITIES, findColombiaCity } from '../data/colombia';
+import type { CaptureParseResult } from '../orderCaptureParse';
+import { normalizeCaptureText } from '../orderCaptureParse';
 
 const TRANSPORTS = ['Interrapidisimo', 'Coordinadora', 'Envia', 'TCC'] as const;
 type Transport = (typeof TRANSPORTS)[number];
@@ -157,6 +160,37 @@ function formatThousands(value: string | number) {
 
 function moneyDigits(value: string) {
   return String(value || '').replace(/\D/g, '');
+}
+
+function findCityFromCapture(city: string, department: string) {
+  const labeled = [city, department].filter(Boolean).join(', ');
+  const direct = (labeled && findColombiaCity(labeled)) || (city && findColombiaCity(city)) || null;
+  if (direct) return direct;
+  const nCity = normalizeCaptureText(city);
+  const nDept = normalizeCaptureText(department);
+  if (!nCity) return null;
+  return COLOMBIA_CITIES.find((item) => {
+    const ic = normalizeCaptureText(item.city);
+    const id = normalizeCaptureText(item.department);
+    if (nDept) return ic === nCity && (id === nDept || id.includes(nDept) || nDept.includes(id));
+    return ic === nCity;
+  }) || null;
+}
+
+function matchCaptureReference(references: Reference[], code: string, color: string) {
+  const codeKey = String(code || '').trim().toLowerCase();
+  if (!codeKey) return null;
+  const colorKey = normalizeCaptureText(color);
+  const sameCode = references.filter((item) => item.code.trim().toLowerCase() === codeKey);
+  if (!sameCode.length) {
+    return references.find((item) => item.code.trim().toLowerCase().includes(codeKey)
+      || codeKey.includes(item.code.trim().toLowerCase())) || null;
+  }
+  if (!colorKey) return sameCode[0];
+  return sameCode.find((item) => normalizeCaptureText(item.color) === colorKey)
+    || sameCode.find((item) => normalizeCaptureText(item.color).includes(colorKey)
+      || colorKey.includes(normalizeCaptureText(item.color)))
+    || sameCode[0];
 }
 
 function normalizeTransport(value: string) {
@@ -518,6 +552,50 @@ export function Exel() {
     scanRef.current?.focus();
   }
 
+  function applyCapture(parsed: CaptureParseResult) {
+    const cityHit = findCityFromCapture(parsed.city, parsed.department);
+    const refLines = parsed.products.length
+      ? parsed.products.map((product) => {
+        const ref = matchCaptureReference(references, product.code, product.color);
+        return newRefLine(ref?.id || '', String(product.pairs || 1), product.size || '');
+      })
+      : [newRefLine()];
+    const matchedCount = refLines.filter((line) => line.referenceId).length;
+    const costFromRefs = fabricationFromLines(refLines, references);
+    setEditingId(null);
+    setForm((current) => ({
+      ...emptyForm(),
+      customId: sheet === 'Luci Bot' ? (parsed.orderNumber || current.customId) : '',
+      guideNumber: parsed.guideNumber || '',
+      firstName: parsed.firstName || '',
+      lastName: parsed.lastName || '',
+      phone: parsed.phone || '',
+      transport: parsed.transport || '',
+      advisor: current.advisor || DEFAULT_ADVISOR,
+      shipStatus: parsed.shipStatus || 'Enviado',
+      costPrice: String(costFromRefs || parsed.costPrice || ''),
+      salePrice: String(parsed.salePrice || ''),
+      shippingPrice: String(parsed.shippingPrice || ''),
+      orderDate: parsed.orderDate || todayBogota(),
+      city: cityHit?.city || parsed.city || '',
+      department: cityHit?.department || parsed.department || '',
+      cityCode: cityHit?.code || '',
+      refLines,
+    }));
+    const missingRefs = parsed.products.length - matchedCount;
+    setScanNote(
+      [
+        'Captura leída.',
+        parsed.guideNumber ? `Guía ${parsed.guideNumber}.` : '',
+        matchedCount ? `${matchedCount} referencia(s) enlazada(s).` : '',
+        missingRefs > 0 ? `${missingRefs} sin match en catálogo: elige la referencia a mano.` : '',
+        'Confirma los datos y la asesora antes de guardar.',
+      ].filter(Boolean).join(' '),
+    );
+    setError('');
+    notify('Captura cargada en el formulario. Revisa y guarda.', 'ok');
+  }
+
   async function handleScan(raw?: string) {
     const code = String(raw ?? scanCode).trim();
     if (!code) return;
@@ -716,6 +794,13 @@ export function Exel() {
       </div>
 
       {error && <p className="form-error">{error}</p>}
+
+      {!editingId && (
+        <OrderCaptureImport
+          disabled={busy}
+          onParsed={(parsed) => applyCapture(parsed)}
+        />
+      )}
 
       <section className="panel exel-entry">
         {editingId ? (
