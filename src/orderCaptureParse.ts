@@ -69,15 +69,37 @@ function looksLikeAddressBlob(value: string) {
   return false;
 }
 
+function cleanPersonNameCandidate(value: string) {
+  return String(value || '')
+    .replace(/\s+Orden\s*#?\s*\d+.*$/i, '')
+    .replace(/[“”"«»]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isPersonNameLine(value: string) {
+  const text = cleanPersonNameCandidate(value);
+  if (!text) return false;
+  if (looksLikeAddressBlob(text)) return false;
+  if (/^(?:orden|telf|tel\.|final_order|tienda|estatus|descripci|calzado|talla|color|subtotal|total)/i.test(text)) {
+    return false;
+  }
+  if (!/^[A-ZÁÉÍÓÚÑÜa-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑÜa-záéíóúñü]+){1,5}$/.test(text)) return false;
+  const parts = text.split(/\s+/);
+  return parts.length >= 2 && parts.length <= 6;
+}
+
 /**
- * Nombre real después de ORDEN PARA — no debe comerse la dirección
- * (Condominio, Calle, Casa 62, etc.).
+ * El nombre grande debajo de ORDEN PARA.
+ * OCR a veces no lee la etiqueta; entonces toma la primera línea tipo nombre.
+ * La dirección (Condominio, Calle…) nunca entra aquí.
  */
 export function extractOrderPersonName(raw: string) {
   const text = String(raw || '').replace(/\r/g, '\n');
   const stop =
     String.raw`Cra|Carrera|Calle|Cl\.?|Av\.?|Avenida|Condominio|Barrio|Casa\s+\d|Via\b|Vereda|Manzana|Mz\.?|Torre|Apto|Apartamento|Transversal|Diagonal|Km\.?|RECLAMA|PTO\/|Urbanizaci[oó]n|Conjunto|Telf|Tel\.|FINAL_ORDER|Tienda|Orden\s*#|#`;
 
+  // 1) Misma línea: ORDEN PARA: María Juana Sandoval
   const sameLine = text.match(
     new RegExp(
       String.raw`ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü][A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{1,78}?)(?=\s*(?:\n|$)|(?:\s+(?:${stop})))`,
@@ -85,25 +107,42 @@ export function extractOrderPersonName(raw: string) {
     ),
   );
   if (sameLine?.[1]) {
-    const name = sameLine[1].replace(/\s+/g, ' ').trim();
-    if (name && !looksLikeAddressBlob(name)) return name;
+    const name = cleanPersonNameCandidate(sameLine[1]);
+    if (isPersonNameLine(name)) return name;
   }
 
   const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+
+  // 2) Línea siguiente a ORDEN PARA (formato Dropi real: etiqueta arriba, nombre grande abajo)
   const labelIdx = lines.findIndex((line) => /ORDEN\s*PARA\s*:?/i.test(line));
   if (labelIdx >= 0) {
-    const onLabel = lines[labelIdx].replace(/ORDEN\s*PARA\s*:?\s*/i, '').trim();
-    if (onLabel && !looksLikeAddressBlob(onLabel) && /^[A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}$/.test(onLabel)) {
-      return onLabel.replace(/\s+/g, ' ').trim();
-    }
-    for (let i = labelIdx + 1; i < Math.min(lines.length, labelIdx + 4); i += 1) {
-      const line = lines[i];
-      if (looksLikeAddressBlob(line)) continue;
+    const onLabel = cleanPersonNameCandidate(lines[labelIdx].replace(/ORDEN\s*PARA\s*:?\s*/i, ''));
+    if (isPersonNameLine(onLabel)) return onLabel;
+    for (let i = labelIdx + 1; i < Math.min(lines.length, labelIdx + 5); i += 1) {
+      const line = cleanPersonNameCandidate(lines[i]);
+      if (looksLikeAddressBlob(line)) break;
       if (/^(?:Telf|Tel\.|FINAL_ORDER|Tienda|Orden)/i.test(line)) break;
-      if (/^[A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}$/.test(line)) {
-        return line.replace(/\s+/g, ' ').trim();
-      }
+      if (isPersonNameLine(line)) return line;
     }
+  }
+
+  // 3) OCR sin etiqueta: "CARLOS BOHORQUEZ … Orden 4981…" luego condominio/calle
+  const flatHit = text.replace(/\n+/g, ' ').match(
+    new RegExp(
+      String.raw`(?:ORDEN\s*PARA\s*:?\s*)?([A-ZÁÉÍÓÚÑÜ][A-ZÁÉÍÓÚÑÜa-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑÜ][A-ZÁÉÍÓÚÑÜa-záéíóúñü]+){1,5})\s+(?:${stop}|Orden\b)`,
+      'i',
+    ),
+  );
+  if (flatHit?.[1]) {
+    const name = cleanPersonNameCandidate(flatHit[1]);
+    if (isPersonNameLine(name)) return name;
+  }
+
+  // 4) Primera línea útil del documento (nombre grande al tope)
+  for (let i = 0; i < Math.min(lines.length, 6); i += 1) {
+    const line = cleanPersonNameCandidate(lines[i]);
+    if (isPersonNameLine(line)) return line;
+    if (looksLikeAddressBlob(line)) break;
   }
 
   return '';
@@ -704,22 +743,35 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
   };
 }
 
-/** Nombre + dirección tipo condominio (no debe meter la dirección en nombres). */
+/** Nombre grande debajo de ORDEN PARA + dirección condominio. */
 export const SAMPLE_ORDER_CAPTURE_TEXT_NAME_ADDRESS = `
-ORDEN PARA: CARLOS ANDRES MEJIA LOPEZ
-CONDOMINIO LOS ALPES CASA 62 VIA AL CLUB DEL COUNTRY, SILVANIA - CUNDINAMARCA
+ORDEN PARA:
+CARLOS BOHORQUEZ
+CONDOMINIO LOS ALPES CASA 62 VIA AL CLUB DEL BOSQUE, SILVANIA - CUNDINAMARCA
 Telf.: 3212027998
 FINAL_ORDER
 Tienda: WOOCOMERCE-CALZDO EVALOOK
-Orden #: 98199559
+Orden #: 98199302
 Fecha de la Orden: 24/11/2026
 Estatus: ENTREGADO
 Número de Guía: 240066676054
 Compañía de envío: INTERRAPIDISIMO
 2328588 - CALZADO VIVES / TALLA: 39 / COLOR: VERDE OLIVA $ 100.000 $ 55.000 1 $ 100.000
-2328588 - CALZADO VIVES / TALLA: 37 / COLOR: GRIS $ 100.000 $ 55.000 1 $ 100.000
+2328588 - CALZADO VIVES / COLOR: GRIS CLARO / TALLA: 37 $ 100.000 $ 55.000 1 $ 100.000
 Total Orden $ 200.000
 Costo del Envío $ 31.250
+`;
+
+/** OCR típico sin etiqueta ORDEN PARA (solo el nombre grande al inicio). */
+export const SAMPLE_ORDER_CAPTURE_TEXT_NAME_OCR_TOP = `
+CARLOS BOHORQUEZ                                       Orden 498199302
+CONDOMINIO LOS ALPES CASA 62 VIA AL CLUB DEL BOSQUE, SILVANIA - CUNDINAMARCA
+Telf.: 3212027998
+Estatus: ENTREGADO
+Número de Guía: 240066676054
+Compañía de envío: INTERRAPIDISIMO
+2328588 - CALZADO VIVES TALLA:39 COLOR: VERDE OLIVA $ 100.000 $ 55.000 1 $ 100.000
+Total Orden $ 200.000
 `;
 
 /** Texto de prueba basado en la captura LucidBot/Dropi de referencia. */

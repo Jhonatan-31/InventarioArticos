@@ -251,6 +251,7 @@ try {
     SAMPLE_ORDER_CAPTURE_TEXT,
     SAMPLE_ORDER_CAPTURE_TEXT_MULTILINE,
     SAMPLE_ORDER_CAPTURE_TEXT_NAME_ADDRESS,
+    SAMPLE_ORDER_CAPTURE_TEXT_NAME_OCR_TOP,
     SAMPLE_ORDER_CAPTURE_TEXT_OCR_NOISY,
     SAMPLE_ORDER_CAPTURE_TEXT_VIVES,
     canonicalizeCaptureModel,
@@ -267,12 +268,18 @@ try {
   assert(splitPersonName('María Juana Sandoval').firstName === 'María Juana' && splitPersonName('María Juana Sandoval').lastName === 'Sandoval', 'nombre 3 partes');
   assert(splitPersonName('María Juana Sandoval Vergel').firstName === 'María Juana' && splitPersonName('María Juana Sandoval Vergel').lastName === 'Sandoval Vergel', 'nombre 4 partes');
   assert(
-    extractOrderPersonName(SAMPLE_ORDER_CAPTURE_TEXT_NAME_ADDRESS) === 'CARLOS ANDRES MEJIA LOPEZ',
-    'ORDEN PARA no toma el condominio como nombre',
+    extractOrderPersonName(SAMPLE_ORDER_CAPTURE_TEXT_NAME_ADDRESS) === 'CARLOS BOHORQUEZ',
+    'nombre grande debajo de ORDEN PARA',
   );
   const captureNameAddr = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_NAME_ADDRESS);
-  assert(captureNameAddr.firstName === 'CARLOS ANDRES' && captureNameAddr.lastName === 'MEJIA LOPEZ', 'nombre 4 partes con dirección condominio');
+  assert(captureNameAddr.firstName === 'CARLOS' && captureNameAddr.lastName === 'BOHORQUEZ', 'Carlos / Bohorquez (2 partes)');
   assert(!/condominio|alpes|casa/i.test(`${captureNameAddr.firstName} ${captureNameAddr.lastName}`), 'nombres no incluyen dirección');
+  assert(
+    extractOrderPersonName(SAMPLE_ORDER_CAPTURE_TEXT_NAME_OCR_TOP) === 'CARLOS BOHORQUEZ',
+    'OCR sin etiqueta ORDEN PARA toma el nombre del tope',
+  );
+  const captureNameTop = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_NAME_OCR_TOP);
+  assert(captureNameTop.firstName === 'CARLOS' && captureNameTop.lastName === 'BOHORQUEZ', 'OCR tope parte nombre 2 partes');
   assert(mapCaptureShipStatus('EN PROCESAMIENTO') === 'Enviado', 'procesamiento → Enviado');
   assert(mapCaptureShipStatus('INTENTO DE ENTREGA') === 'Problema', 'intento → Problema');
   assert(mapCaptureShipStatus('ENTREGADO') === 'Entregado', 'entregado → Entregado');
