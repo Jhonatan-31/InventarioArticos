@@ -249,6 +249,7 @@ try {
 
   const {
     SAMPLE_ORDER_CAPTURE_TEXT,
+    SAMPLE_ORDER_CAPTURE_TEXT_CITY_DATE_LEAK,
     SAMPLE_ORDER_CAPTURE_TEXT_PRODUCTS_MULTILINE,
     SAMPLE_ORDER_CAPTURE_TEXT_VIVES,
     canonicalizeCaptureModel,
@@ -280,6 +281,10 @@ try {
   assert(captureVives.orderDate === '2026-11-20', 'captura VIVES usa fecha de la orden');
   assert(captureVives.firstName === 'JORGE ENRIQUE' && captureVives.lastName === 'PABON GOMEZ', 'header VIVES no se rompe con refs');
   assert(/sabaneta/i.test(captureVives.city) && /antioquia/i.test(captureVives.department), 'ciudad VIVES intacta');
+  const captureCityLeak = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_CITY_DATE_LEAK);
+  assert(/cartagena/i.test(captureCityLeak.city) && !/fecha/i.test(captureCityLeak.city), 'ciudad Cartagena sin Fecha');
+  assert(/^bolivar$/i.test(captureCityLeak.department.trim()), 'departamento solo BOLIVAR');
+  assert(captureCityLeak.firstName === 'ARMANDO RODRIGUEZ' && captureCityLeak.lastName === 'SUACHE', 'nombre 3 partes intacto');
   assert(captureVives.products.length === 2 && captureVives.products[0].code === 'VIVES', 'captura VIVES lee refs con /');
   assert(captureVives.products[0].size === '41' && captureVives.products[0].color.includes('ARENA'), 'captura VIVES lee talla y color');
   assert(canonicalizeCaptureModel('CALZADO VIVES') === 'VIVES', 'alias CALZADO VIVES → VIVES');

@@ -125,14 +125,30 @@ export function parseOrderDate(raw: string) {
   return `${year}-${month}-${day}`;
 }
 
+/** Quita fuga OCR de la columna derecha (Fecha de la Orden, etc.). */
+function scrubLocationPart(value: string) {
+  return String(value || '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+Fecha\s+de\s+la\s+Orden\b.*$/i, '')
+    .replace(/\s+Fecha\b.*$/i, '')
+    .replace(/\s+Estatus\b.*$/i, '')
+    .replace(/\s+Telf?\b.*$/i, '')
+    .replace(/\s+Orden\s*#.*$/i, '')
+    .trim();
+}
+
 function parseCityDepartment(blob: string) {
-  const text = String(blob || '').replace(/\s+/g, ' ').trim();
-  const dash = text.match(/([A-ZÁÉÍÓÚÑÜa-záéíóúñü .']+?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü .']+)/);
+  // Cortar antes de Fecha de la Orden para no mezclar la columna derecha del capture
+  const text = scrubLocationPart(String(blob || '').replace(/\s+/g, ' ').trim());
+  const dash = text.match(
+    /([A-ZÁÉÍÓÚÑÜa-záéíóúñü .']+?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü]{3,40})\b/,
+  );
   if (dash) {
-    return {
-      city: dash[1].replace(/,\s*$/, '').trim(),
-      department: dash[2].trim(),
-    };
+    let city = scrubLocationPart(dash[1].replace(/,\s*$/, ''));
+    const cityBits = city.split(',').map((part) => part.trim()).filter(Boolean);
+    if (cityBits.length > 1) city = cityBits[cityBits.length - 1];
+    const department = scrubLocationPart(dash[2]);
+    return { city, department };
   }
   return { city: '', department: '' };
 }
@@ -430,12 +446,16 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
   city = fromAddress.city;
   department = fromAddress.department;
   if (!city) {
-    const cityLine = flat.match(/,\s*([A-ZÁÉÍÓÚÑÜ .']+?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜ .']+?)(?=\s+Telf|\s+FINAL|\s+Tienda)/i);
+    const cityLine = flat.match(
+      /,\s*([A-ZÁÉÍÓÚÑÜ .']+?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜ]{3,40})\b(?=\s+(?:Telf|Tel\.|FINAL|Tienda|Fecha|Estatus|Orden)|$)/i,
+    );
     if (cityLine) {
-      city = cityLine[1].trim();
-      department = cityLine[2].trim();
+      city = scrubLocationPart(cityLine[1]);
+      department = scrubLocationPart(cityLine[2]);
     }
   }
+  city = scrubLocationPart(city);
+  department = scrubLocationPart(department);
 
   const products = parseProducts(raw);
   const pairMoney = [...raw.matchAll(/\$\s*([0-9][0-9.]*)\s+\$\s*([0-9][0-9.]*)/g)];
@@ -513,6 +533,21 @@ ID Descripción Precio Precio proveedor Cant Total
 Subtotal $ 170.430
 Costo del Envío $ 29.570
 Total Orden $ 200.000
+`;
+
+/** Ciudad/depto no debe comerse "Fecha de la Orden" de la columna derecha. */
+export const SAMPLE_ORDER_CAPTURE_TEXT_CITY_DATE_LEAK = `
+ORDEN PARA: ARMANDO RODRIGUEZ SUACHE
+CENTRO COMERCIAL EL CHOCHO BARRIO CHINO SECTOR BAZURTO LOCAL 32, CARTAGENA - BOLIVAR Fecha de la Orden: 13/11/2026
+Telf.: 3145512509
+FINAL_ORDER
+Tienda: WOOCOMMERCE-CALZADO EVALOOK
+Orden #: 96858955
+Estatus: ENTREGADO
+Número de Guía: 240065842172
+Compañía de envío: INTERRAPIDISIMO
+2328588 - CALZADO VIVES / TALLA: 41 / COLOR: ARENA $ 130.000 $ 55.000 1 $ 130.000
+Total Orden $ 130.000
 `;
 
 /** Solo productos multilínea (no altera asserts de header). */
