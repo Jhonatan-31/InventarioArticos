@@ -57,92 +57,61 @@ export function splitPersonName(fullName: string) {
   };
 }
 
-const ADDRESS_START_RE =
-  /^(?:cra|carrera|calle|cl\.?|av\.?|avenida|condominio|barrio|casa|via|vereda|manzana|mz\.?|torre|apto|apartamento|transversal|diagonal|km\.?|reclama|pto\/|urbanizacion|conjunto)/i;
+const NAME_ADDRESS_STOP =
+  String.raw`Cra|Carrera|Calle|Cl\.|Av\.|Avenida|CARRERA|Condominio|Barrio|RECLAMA|Casa\s+\d|Via\b|Telf|Tel\.|FINAL_ORDER|Tienda|Orden\s*#|#`;
 
-function looksLikeAddressBlob(value: string) {
-  const text = String(value || '').replace(/\s+/g, ' ').trim();
-  if (!text) return true;
-  if (ADDRESS_START_RE.test(text)) return true;
-  if (/\d/.test(text)) return true;
-  if (/\b(?:casa|via|barrio|condominio|calle|carrera)\b/i.test(text)) return true;
-  return false;
-}
-
-function cleanPersonNameCandidate(value: string) {
-  return String(value || '')
-    .replace(/\s+Orden\s*#?\s*\d+.*$/i, '')
-    .replace(/[“”"«»]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function isPersonNameLine(value: string) {
-  const text = cleanPersonNameCandidate(value);
-  if (!text) return false;
-  if (looksLikeAddressBlob(text)) return false;
-  if (/^(?:orden|telf|tel\.|final_order|tienda|estatus|descripci|calzado|talla|color|subtotal|total)/i.test(text)) {
-    return false;
-  }
-  if (!/^[A-ZÁÉÍÓÚÑÜa-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑÜa-záéíóúñü]+){1,5}$/.test(text)) return false;
-  const parts = text.split(/\s+/);
-  return parts.length >= 2 && parts.length <= 6;
+function isJunkLocation(value: string) {
+  const text = normalizeCaptureText(value);
+  if (!text || text.length < 3) return true;
+  return /^(oficina|reclama|en\s+oficina|age|fecha|pto|col|de\s+la|via|casa)\b/.test(text)
+    || /\b(oficina|reclama|fecha\s+de)\b/.test(text)
+    || /^\d+$/.test(text);
 }
 
 /**
- * El nombre grande debajo de ORDEN PARA.
- * OCR a veces no lee la etiqueta; entonces toma la primera línea tipo nombre.
- * La dirección (Condominio, Calle…) nunca entra aquí.
+ * Nombre bajo ORDEN PARA (como al inicio).
+ * Solo usa la etiqueta o la línea siguiente — no inventa desde el resto del OCR.
  */
 export function extractOrderPersonName(raw: string) {
   const text = String(raw || '').replace(/\r/g, '\n');
-  const stop =
-    String.raw`Cra|Carrera|Calle|Cl\.?|Av\.?|Avenida|Condominio|Barrio|Casa\s+\d|Via\b|Vereda|Manzana|Mz\.?|Torre|Apto|Apartamento|Transversal|Diagonal|Km\.?|RECLAMA|PTO\/|Urbanizaci[oó]n|Conjunto|Telf|Tel\.|FINAL_ORDER|Tienda|Orden\s*#|#`;
+  const flat = text.replace(/\n+/g, ' ');
 
-  // 1) Misma línea: ORDEN PARA: María Juana Sandoval
-  const sameLine = text.match(
+  // Como al principio: ORDEN PARA: Nombre … hasta dirección/teléfono
+  const classic = captureAfterLabel(
+    flat,
     new RegExp(
-      String.raw`ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü][A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{1,78}?)(?=\s*(?:\n|$)|(?:\s+(?:${stop})))`,
+      String.raw`ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}?)(?=\s+(?:${NAME_ADDRESS_STOP})|$)`,
       'i',
     ),
   );
-  if (sameLine?.[1]) {
-    const name = cleanPersonNameCandidate(sameLine[1]);
-    if (isPersonNameLine(name)) return name;
+  if (classic && !isJunkLocation(classic) && !/\d/.test(classic)) {
+    return classic.replace(/\s+/g, ' ').trim();
   }
 
+  // Formato Dropi: ORDEN PARA:  /  NOMBRE GRANDE  /  dirección
   const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
-
-  // 2) Línea siguiente a ORDEN PARA (formato Dropi real: etiqueta arriba, nombre grande abajo)
-  const labelIdx = lines.findIndex((line) => /ORDEN\s*PARA\s*:?/i.test(line));
+  const labelIdx = lines.findIndex((line) => /^ORDEN\s*PARA\s*:?\s*$/i.test(line) || /^ORDEN\s*PARA\s*:?\s+/i.test(line));
   if (labelIdx >= 0) {
-    const onLabel = cleanPersonNameCandidate(lines[labelIdx].replace(/ORDEN\s*PARA\s*:?\s*/i, ''));
-    if (isPersonNameLine(onLabel)) return onLabel;
-    for (let i = labelIdx + 1; i < Math.min(lines.length, labelIdx + 5); i += 1) {
-      const line = cleanPersonNameCandidate(lines[i]);
-      if (looksLikeAddressBlob(line)) break;
-      if (/^(?:Telf|Tel\.|FINAL_ORDER|Tienda|Orden)/i.test(line)) break;
-      if (isPersonNameLine(line)) return line;
+    const onLabel = lines[labelIdx].replace(/^ORDEN\s*PARA\s*:?\s*/i, '').trim();
+    if (
+      onLabel
+      && !/\d/.test(onLabel)
+      && !isJunkLocation(onLabel)
+      && /^[A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}$/.test(onLabel)
+      && !new RegExp(`^(?:${NAME_ADDRESS_STOP})`, 'i').test(onLabel)
+    ) {
+      return onLabel.replace(/\s+/g, ' ').trim();
     }
-  }
-
-  // 3) OCR sin etiqueta: "CARLOS BOHORQUEZ … Orden 4981…" luego condominio/calle
-  const flatHit = text.replace(/\n+/g, ' ').match(
-    new RegExp(
-      String.raw`(?:ORDEN\s*PARA\s*:?\s*)?([A-ZÁÉÍÓÚÑÜ][A-ZÁÉÍÓÚÑÜa-záéíóúñü]+(?:\s+[A-ZÁÉÍÓÚÑÜ][A-ZÁÉÍÓÚÑÜa-záéíóúñü]+){1,5})\s+(?:${stop}|Orden\b)`,
-      'i',
-    ),
-  );
-  if (flatHit?.[1]) {
-    const name = cleanPersonNameCandidate(flatHit[1]);
-    if (isPersonNameLine(name)) return name;
-  }
-
-  // 4) Primera línea útil del documento (nombre grande al tope)
-  for (let i = 0; i < Math.min(lines.length, 6); i += 1) {
-    const line = cleanPersonNameCandidate(lines[i]);
-    if (isPersonNameLine(line)) return line;
-    if (looksLikeAddressBlob(line)) break;
+    for (let i = labelIdx + 1; i < Math.min(lines.length, labelIdx + 3); i += 1) {
+      const line = lines[i].replace(/\s+Orden\s*#?\s*\d+.*$/i, '').trim();
+      if (!line) continue;
+      if (new RegExp(`^(?:${NAME_ADDRESS_STOP})`, 'i').test(line) || isJunkLocation(line) || /\d/.test(line)) {
+        break;
+      }
+      if (/^[A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}$/.test(line)) {
+        return line.replace(/\s+/g, ' ').trim();
+      }
+    }
   }
 
   return '';
@@ -218,13 +187,30 @@ export function parseOrderDate(raw: string) {
 
 function parseCityDepartment(blob: string) {
   const text = String(blob || '').replace(/\s+/g, ' ').trim();
-  const dash = text.match(/([A-ZÁÉÍÓÚÑÜa-záéíóúñü .']+?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü .']+)/);
-  if (dash) {
-    return {
-      city: dash[1].replace(/,\s*$/, '').trim(),
-      department: dash[2].trim(),
-    };
+  if (!text) return { city: '', department: '' };
+
+  // PTO/CIUDAD/DEPTO/... (reclama en oficina)
+  const pto = text.match(/\bPTO\/([A-ZÁÉÍÓÚÑÜa-záéíóúñü .]+?)\/([A-ZÁÉÍÓÚÑÜa-záéíóúñü .]+?)(?:\/|$)/i);
+  if (pto) {
+    const city = pto[1].replace(/\s+/g, ' ').trim();
+    const department = pto[2].replace(/\s+/g, ' ').trim();
+    if (!isJunkLocation(city) && !isJunkLocation(department)) {
+      return { city, department };
+    }
   }
+
+  // Último "Ciudad - Departamento" válido (evita "EN OFICINA - AGE")
+  const matches = [...text.matchAll(/([A-ZÁÉÍÓÚÑÜa-záéíóúñü .']{3,40}?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü .']{3,40})/g)];
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    let city = matches[i][1].replace(/,\s*$/, '').trim();
+    const department = matches[i][2].trim();
+    const cityBits = city.split(',').map((part) => part.trim()).filter(Boolean);
+    if (cityBits.length > 1) city = cityBits[cityBits.length - 1];
+    if (isJunkLocation(city) || isJunkLocation(department)) continue;
+    if (/\d/.test(city) || /\d/.test(department)) continue;
+    return { city, department };
+  }
+
   return { city: '', department: '' };
 }
 
@@ -694,17 +680,22 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
   let department = '';
   const addressBlock = captureAfterLabel(
     flat,
-    /ORDEN\s*PARA\s*:?\s*[A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}?\s+(.+?)\s+Telf/i,
-  );
+    /ORDEN\s*PARA\s*:?\s*(?:[A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{0,80}?\s+)?(.+?)\s+Telf/i,
+  ) || captureAfterLabel(raw, /(?:ORDEN\s*PARA\s*:?\s*\n+[^\n]+\n+)([^\n]+)\s*\n+Telf/i);
   const fromAddress = parseCityDepartment(addressBlock);
   city = fromAddress.city;
   department = fromAddress.department;
   if (!city) {
     const cityLine = flat.match(/,\s*([A-ZÁÉÍÓÚÑÜ .']+?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜ .']+?)(?=\s+Telf|\s+FINAL|\s+Tienda)/i);
-    if (cityLine) {
+    if (cityLine && !isJunkLocation(cityLine[1]) && !isJunkLocation(cityLine[2])) {
       city = cityLine[1].trim();
       department = cityLine[2].trim();
     }
+  }
+  if (!city) {
+    const fromFlat = parseCityDepartment(flat);
+    city = fromFlat.city;
+    department = fromFlat.department;
   }
 
   const products = parseProducts(raw);
@@ -760,18 +751,6 @@ Compañía de envío: INTERRAPIDISIMO
 2328588 - CALZADO VIVES / COLOR: GRIS CLARO / TALLA: 37 $ 100.000 $ 55.000 1 $ 100.000
 Total Orden $ 200.000
 Costo del Envío $ 31.250
-`;
-
-/** OCR típico sin etiqueta ORDEN PARA (solo el nombre grande al inicio). */
-export const SAMPLE_ORDER_CAPTURE_TEXT_NAME_OCR_TOP = `
-CARLOS BOHORQUEZ                                       Orden 498199302
-CONDOMINIO LOS ALPES CASA 62 VIA AL CLUB DEL BOSQUE, SILVANIA - CUNDINAMARCA
-Telf.: 3212027998
-Estatus: ENTREGADO
-Número de Guía: 240066676054
-Compañía de envío: INTERRAPIDISIMO
-2328588 - CALZADO VIVES TALLA:39 COLOR: VERDE OLIVA $ 100.000 $ 55.000 1 $ 100.000
-Total Orden $ 200.000
 `;
 
 /** Texto de prueba basado en la captura LucidBot/Dropi de referencia. */

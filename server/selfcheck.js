@@ -251,7 +251,6 @@ try {
     SAMPLE_ORDER_CAPTURE_TEXT,
     SAMPLE_ORDER_CAPTURE_TEXT_MULTILINE,
     SAMPLE_ORDER_CAPTURE_TEXT_NAME_ADDRESS,
-    SAMPLE_ORDER_CAPTURE_TEXT_NAME_OCR_TOP,
     SAMPLE_ORDER_CAPTURE_TEXT_OCR_NOISY,
     SAMPLE_ORDER_CAPTURE_TEXT_VIVES,
     canonicalizeCaptureModel,
@@ -273,13 +272,9 @@ try {
   );
   const captureNameAddr = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_NAME_ADDRESS);
   assert(captureNameAddr.firstName === 'CARLOS' && captureNameAddr.lastName === 'BOHORQUEZ', 'Carlos / Bohorquez (2 partes)');
-  assert(!/condominio|alpes|casa/i.test(`${captureNameAddr.firstName} ${captureNameAddr.lastName}`), 'nombres no incluyen dirección');
-  assert(
-    extractOrderPersonName(SAMPLE_ORDER_CAPTURE_TEXT_NAME_OCR_TOP) === 'CARLOS BOHORQUEZ',
-    'OCR sin etiqueta ORDEN PARA toma el nombre del tope',
-  );
-  const captureNameTop = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_NAME_OCR_TOP);
-  assert(captureNameTop.firstName === 'CARLOS' && captureNameTop.lastName === 'BOHORQUEZ', 'OCR tope parte nombre 2 partes');
+  assert(!/condominio|alpes|casa|antioquia|fecha|oficina/i.test(`${captureNameAddr.firstName} ${captureNameAddr.lastName}`), 'nombres no incluyen dirección ni basura OCR');
+  assert(/silvania/i.test(captureNameAddr.city) && /cundinamarca/i.test(captureNameAddr.department), 'ciudad/depto desde dirección condominio');
+  assert(extractOrderPersonName('ANTIOQUIA Fecha de la Orden RECLAMA EN OFICINA - AGE') === '', 'no inventa nombre desde basura OCR');
   assert(mapCaptureShipStatus('EN PROCESAMIENTO') === 'Enviado', 'procesamiento → Enviado');
   assert(mapCaptureShipStatus('INTENTO DE ENTREGA') === 'Problema', 'intento → Problema');
   assert(mapCaptureShipStatus('ENTREGADO') === 'Entregado', 'entregado → Entregado');

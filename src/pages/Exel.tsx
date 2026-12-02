@@ -568,8 +568,8 @@ export function Exel() {
       salePrice: String(parsed.salePrice || ''),
       shippingPrice: String(parsed.shippingPrice || ''),
       orderDate: parsed.orderDate || todayBogota(),
-      city: cityHit?.city || parsed.city || '',
-      department: cityHit?.department || parsed.department || '',
+      city: cityHit?.city || '',
+      department: cityHit?.department || '',
       cityCode: cityHit?.code || '',
       refLines,
     }));
