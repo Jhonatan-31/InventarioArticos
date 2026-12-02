@@ -7,47 +7,8 @@ type Props = {
   onParsed: (result: CaptureParseResult) => void;
 };
 
-/** Escala + contraste para que Tesseract lea mejor tallas/colores/modelos. */
-async function preprocessImageForOcr(file: File): Promise<Blob> {
-  const bitmap = await createImageBitmap(file);
-  const scale = bitmap.width < 1100 ? 2.6 : bitmap.width < 1600 ? 2 : 1.5;
-  const width = Math.round(bitmap.width * scale);
-  const height = Math.round(bitmap.height * scale);
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
-  if (!ctx) return file;
-
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, width, height);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(bitmap, 0, 0, width, height);
-  bitmap.close?.();
-
-  const image = ctx.getImageData(0, 0, width, height);
-  const data = image.data;
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i];
-    const g = data[i + 1];
-    const b = data[i + 2];
-    // Azules de links (FLEX-AIR / CALZADO VIVES) también deben quedar oscuros
-    let y = 0.299 * r + 0.587 * g + 0.114 * b;
-    const isBlueText = b > r + 20 && b > g + 8 && b > 80;
-    if (isBlueText) y *= 0.42;
-    y = (y - 128) * 1.35 + 128;
-    const v = y < 168 ? 0 : 255;
-    data[i] = v;
-    data[i + 1] = v;
-    data[i + 2] = v;
-  }
-  ctx.putImageData(image, 0, 0);
-
-  const blob = await new Promise<Blob | null>((resolve) => {
-    canvas.toBlob((result) => resolve(result), 'image/png', 1);
-  });
-  return blob || file;
+async function fileToImageSource(file: File) {
+  return file;
 }
 
 export function OrderCaptureImport({ disabled, onParsed }: Props) {
@@ -74,21 +35,14 @@ export function OrderCaptureImport({ disabled, onParsed }: Props) {
           }
         },
       });
-      await worker.setParameters({
-        preserve_interword_spaces: '1',
-        tessedit_pageseg_mode: '6',
-      });
-      const source = await preprocessImageForOcr(file);
+      const source = await fileToImageSource(file);
       const { data } = await worker.recognize(source);
       const parsed = parseOrderCaptureText(data.text || '');
-      if (!parsed.firstName && !parsed.guideNumber && !parsed.salePrice && !parsed.products.length) {
+      if (!parsed.firstName && !parsed.guideNumber && !parsed.salePrice) {
         throw new Error('No pude leer datos claros de la captura. Prueba con una imagen más nítida.');
       }
       onParsed(parsed);
-      const refsNote = parsed.products.length
-        ? `${parsed.products.length} referencia(s) detectada(s).`
-        : 'Sin referencias claras; agrégalas a mano.';
-      setNote(`Datos cargados. ${refsNote} Revisa y confirma en el formulario.`);
+      setNote('Datos cargados. Revisa y confirma en el formulario.');
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'No se pudo leer la captura.');
       setNote('');
@@ -132,7 +86,7 @@ export function OrderCaptureImport({ disabled, onParsed }: Props) {
       </header>
       <p className="order-capture-lede">
         Pega aquí (Ctrl+V) o sube la captura de Dropi/LucidBot. Se rellenan guía, cliente, ciudad,
-        transportadora, estado, precios y una línea de referencia por cada par (con talla).
+        transportadora, estado, precios y referencias para que solo confirmes y elijas asesora.
       </p>
 
       <div

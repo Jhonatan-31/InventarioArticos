@@ -48,7 +48,7 @@ import { Modal } from '../components/Modal';
 import { OrderCaptureImport } from '../components/OrderCaptureImport';
 import { COLOMBIA_CITIES, findColombiaCity } from '../data/colombia';
 import type { CaptureParseResult } from '../orderCaptureParse';
-import { matchCaptureCatalogReference, normalizeCaptureText } from '../orderCaptureParse';
+import { normalizeCaptureText } from '../orderCaptureParse';
 
 const TRANSPORTS = ['Interrapidisimo', 'Coordinadora', 'Envia', 'TCC'] as const;
 type Transport = (typeof TRANSPORTS)[number];
@@ -178,7 +178,38 @@ function findCityFromCapture(city: string, department: string) {
 }
 
 function matchCaptureReference(references: Reference[], code: string, color: string, nameHint = '') {
-  return matchCaptureCatalogReference(references, code, color, nameHint);
+  const codeKey = normalizeCaptureText(code);
+  const hintKey = normalizeCaptureText(nameHint || code);
+  if (!codeKey && !hintKey) return null;
+  const colorKey = normalizeCaptureText(color);
+  const tokens = Array.from(new Set(
+    `${hintKey} ${codeKey}`
+      .split(/\s+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 2 && part !== 'calzado'),
+  ));
+
+  const candidates = references.filter((item) => {
+    const ic = normalizeCaptureText(item.code);
+    const iname = normalizeCaptureText(item.name);
+    if (codeKey && (ic === codeKey || iname === codeKey)) return true;
+    if (hintKey && (ic === hintKey || iname === hintKey)) return true;
+    return tokens.some((token) => (
+      ic === token
+      || iname === token
+      || ic.includes(token)
+      || iname.includes(token)
+      || token.includes(ic)
+    ));
+  });
+  if (!candidates.length) return null;
+  if (!colorKey) return candidates[0];
+  return candidates.find((item) => normalizeCaptureText(item.color) === colorKey)
+    || candidates.find((item) => {
+      const ic = normalizeCaptureText(item.color);
+      return ic.includes(colorKey) || colorKey.includes(ic);
+    })
+    || candidates[0];
 }
 
 function normalizeTransport(value: string) {
@@ -542,7 +573,6 @@ export function Exel() {
 
   function applyCapture(parsed: CaptureParseResult) {
     const cityHit = findCityFromCapture(parsed.city, parsed.department);
-    // Un par del capture = una línea de referencia (talla + match de catálogo)
     const refLines = parsed.products.length
       ? parsed.products.map((product) => {
         const ref = matchCaptureReference(references, product.code, product.color, product.nameHint);
@@ -568,8 +598,8 @@ export function Exel() {
       salePrice: String(parsed.salePrice || ''),
       shippingPrice: String(parsed.shippingPrice || ''),
       orderDate: parsed.orderDate || todayBogota(),
-      city: cityHit?.city || '',
-      department: cityHit?.department || '',
+      city: cityHit?.city || parsed.city || '',
+      department: cityHit?.department || parsed.department || '',
       cityCode: cityHit?.code || '',
       refLines,
     }));
