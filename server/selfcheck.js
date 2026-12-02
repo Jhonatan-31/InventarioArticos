@@ -249,8 +249,12 @@ try {
 
   const {
     SAMPLE_ORDER_CAPTURE_TEXT,
+    SAMPLE_ORDER_CAPTURE_TEXT_PRODUCTS_MULTILINE,
     SAMPLE_ORDER_CAPTURE_TEXT_VIVES,
+    canonicalizeCaptureModel,
+    colorsMatchCapture,
     mapCaptureShipStatus,
+    matchCaptureCatalogReference,
     parseOrderCaptureText,
     splitPersonName,
   } = await import('../src/orderCaptureParse.ts');
@@ -269,12 +273,38 @@ try {
   assert(capture.shipStatus === 'Enviado', 'captura mapea estatus a Enviado');
   assert(capture.salePrice === 200000 && capture.shippingPrice === 29570, 'captura lee venta y envío');
   assert(capture.products.length === 2 && capture.products[0].size === '41', 'captura lee referencias y tallas');
+  assert(capture.products[0].code === 'AIR-FLEX', 'FLEX-AIR canónica a AIR-FLEX (solo productos)');
   const captureVives = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_VIVES);
   assert(captureVives.transport === 'Interrapidisimo', 'captura VIVES elige Interrapidisimo');
   assert(captureVives.shipStatus === 'Entregado', 'captura VIVES pone Entregado');
   assert(captureVives.orderDate === '2026-11-20', 'captura VIVES usa fecha de la orden');
-  assert(captureVives.products.length === 2 && captureVives.products[0].code.includes('VIVES'), 'captura VIVES lee refs con /');
+  assert(captureVives.firstName === 'JORGE ENRIQUE' && captureVives.lastName === 'PABON GOMEZ', 'header VIVES no se rompe con refs');
+  assert(/sabaneta/i.test(captureVives.city) && /antioquia/i.test(captureVives.department), 'ciudad VIVES intacta');
+  assert(captureVives.products.length === 2 && captureVives.products[0].code === 'VIVES', 'captura VIVES lee refs con /');
   assert(captureVives.products[0].size === '41' && captureVives.products[0].color.includes('ARENA'), 'captura VIVES lee talla y color');
+  assert(canonicalizeCaptureModel('CALZADO VIVES') === 'VIVES', 'alias CALZADO VIVES → VIVES');
+  assert(canonicalizeCaptureModel('CALZADO LINNER') === 'LINNER', 'alias CALZADO LINNER → LINNER');
+  assert(canonicalizeCaptureModel('FLEX-AIR') === 'AIR-FLEX', 'alias FLEX-AIR → AIR-FLEX');
+  assert(colorsMatchCapture('AZUL X BLANCO', 'BLANCO X AZUL'), 'color reversible azul/blanco');
+  assert(colorsMatchCapture('TODO NEGRO', 'NEGRO'), 'color TODO NEGRO ≈ NEGRO');
+  const captureMulti = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_PRODUCTS_MULTILINE);
+  assert(captureMulti.firstName === 'JAIME' && captureMulti.lastName === 'RUBIO', 'multilínea no rompe nombres');
+  assert(captureMulti.products.length >= 6, 'multilínea crea varias refs');
+  assert(captureMulti.products.filter((p) => p.code === 'VIVES').length === 2, '2 VIVES');
+  assert(captureMulti.products.filter((p) => p.code === 'LINNER').length === 2, '2 LINNER');
+  assert(captureMulti.products.filter((p) => p.code === 'AIR-FLEX').length === 2, '2 AIR-FLEX');
+  const catalogRefs = [
+    { id: 'r1', code: 'VIVES', name: 'Vives', color: 'VERDE OLIVA' },
+    { id: 'r2', code: 'VIVES', name: 'Vives', color: 'NEGRO' },
+    { id: 'r3', code: 'LINNER', name: 'Linner', color: 'NEGRO' },
+    { id: 'r4', code: 'LINNER', name: 'Linner', color: 'BLANCO X AZUL' },
+    { id: 'r5', code: 'AIR-FLEX', name: 'Air Flex', color: 'AZUL X MIEL' },
+    { id: 'r6', code: 'AIR-FLEX', name: 'Air Flex', color: 'NEGRO X NARANJA' },
+  ];
+  assert(matchCaptureCatalogReference(catalogRefs, 'CALZADO VIVES', 'VERDE OLIVA', 'CALZADO VIVES')?.id === 'r1', 'match VIVES.verde oliva');
+  assert(matchCaptureCatalogReference(catalogRefs, 'LINNER', 'AZUL X BLANCO', 'CALZADO LINNER')?.id === 'r4', 'match LINNER color al revés');
+  assert(matchCaptureCatalogReference(catalogRefs, 'FLEX-AIR', 'MIEL X AZUL', 'FLEX-AIR')?.id === 'r5', 'match AIR-FLEX color reversible');
+  assert(matchCaptureCatalogReference(catalogRefs, 'LINNER', 'TODO NEGRO', 'CALZADO LINNER')?.id === 'r3', 'match LINNER todo negro');
 
   const {
     __setCarriersCacheForTests,

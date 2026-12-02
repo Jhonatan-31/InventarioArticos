@@ -144,6 +144,113 @@ function cleanProductLabel(value: string) {
     .trim();
 }
 
+/** Solo productos: CALZADO VIVES → VIVES | FLEX-AIR → AIR-FLEX | CALZADO LINNER → LINNER */
+const MODEL_ALIAS_RULES: Array<{ re: RegExp; code: string }> = [
+  { re: /\bflex[\s_-]*air\b/i, code: 'AIR-FLEX' },
+  { re: /\bair[\s_-]*flex\b/i, code: 'AIR-FLEX' },
+  { re: /\blinner\b/i, code: 'LINNER' },
+  { re: /\bvives\b/i, code: 'VIVES' },
+];
+
+const MODEL_LABEL_RE =
+  /(?:CALZADO\s+)?(?:VIVES|LINNER|FLEX[\s_-]*AIR|AIR[\s_-]*FLEX)/i;
+
+export function canonicalizeCaptureModel(label: string) {
+  const cleaned = cleanProductLabel(label);
+  if (!cleaned) return '';
+  const norm = normalizeCaptureText(cleaned);
+  for (const rule of MODEL_ALIAS_RULES) {
+    if (rule.re.test(norm) || rule.re.test(cleaned)) return rule.code;
+  }
+  return cleaned.replace(/^calzado\s+/i, '').trim() || cleaned;
+}
+
+/** Partes de color (solo productos): "AZUL X BLANCO" → ["azul","blanco"] */
+export function colorSides(color: string) {
+  const base = normalizeCaptureText(color)
+    .replace(/\btodo\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!base) return [] as string[];
+  return base
+    .split(/\s*[x×+/]\s*|\s+por\s+/i)
+    .map((side) => side.trim())
+    .filter((side) => side && side !== 'x');
+}
+
+/** Color tal cual o al revés (azul x blanco ↔ blanco x azul). */
+export function colorsMatchCapture(a: string, b: string) {
+  const sa = colorSides(a).sort();
+  const sb = colorSides(b).sort();
+  if (!sa.length || !sb.length) return false;
+  if (sa.join('|') === sb.join('|')) return true;
+  const fa = sa.join(' ');
+  const fb = sb.join(' ');
+  return fa === fb || fa.includes(fb) || fb.includes(fa);
+}
+
+type CaptureRefLike = {
+  id: string;
+  code: string;
+  name: string;
+  color: string;
+};
+
+/**
+ * Match catálogo solo para productos. No fuerza color incorrecto.
+ * Usar únicamente desde Exel.matchCaptureReference.
+ */
+export function matchCaptureCatalogReference(
+  references: CaptureRefLike[],
+  code: string,
+  color: string,
+  nameHint = '',
+) {
+  const canon = canonicalizeCaptureModel(code || nameHint);
+  const canonKey = normalizeCaptureText(canon);
+  const codeKey = normalizeCaptureText(code);
+  const hintKey = normalizeCaptureText(nameHint || code);
+  if (!canonKey && !codeKey && !hintKey) return null;
+
+  const tokens = Array.from(new Set(
+    `${hintKey} ${codeKey} ${canonKey}`
+      .split(/[\s/_-]+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 2 && part !== 'calzado' && part !== 'flex' && part !== 'air'),
+  ));
+
+  const candidates = references.filter((item) => {
+    const ic = normalizeCaptureText(item.code);
+    const iname = normalizeCaptureText(item.name);
+    const itemCanon = normalizeCaptureText(canonicalizeCaptureModel(item.code || item.name));
+    if (canonKey && (ic === canonKey || iname === canonKey || itemCanon === canonKey)) return true;
+    if (codeKey && (ic === codeKey || iname === codeKey || itemCanon === codeKey)) return true;
+    if (hintKey && (ic === hintKey || iname === hintKey)) return true;
+    return tokens.some((token) => (
+      ic === token
+      || iname === token
+      || itemCanon === token
+      || ic.includes(token)
+      || iname.includes(token)
+      || token.includes(ic)
+    ));
+  });
+  if (!candidates.length) return null;
+
+  const colorKey = String(color || '').trim();
+  if (!colorKey) return candidates[0];
+  return candidates.find((item) => colorsMatchCapture(item.color, colorKey)) || null;
+}
+
+function cleanProductColor(value: string) {
+  return String(value || '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s*[|\/]\s*$/g, '')
+    .replace(/\s*\$\s*.*$/, '')
+    .replace(/\s+(?:Cant|Total|Subtotal|ID)\b.*$/i, '')
+    .trim();
+}
+
 function pushProduct(
   products: CaptureProduct[],
   label: string,
@@ -153,12 +260,13 @@ function pushProduct(
   const nameHint = cleanProductLabel(label);
   if (!nameHint || !size) return;
   if (/^(id|descripcion|precio|cant|total|calzado)$/i.test(nameHint)) return;
-  const codeToken = nameHint.split(/\s+/).filter((part) => !/^calzado$/i.test(part)).join(' ') || nameHint;
+  const cleanedColor = cleanProductColor(color);
+  if (!cleanedColor) return;
   products.push({
-    code: codeToken,
+    code: canonicalizeCaptureModel(nameHint),
     nameHint,
-    color: color.replace(/\s+/g, ' ').replace(/\s*\$\s*.*$/, '').trim(),
-    size,
+    color: cleanedColor,
+    size: String(size).trim(),
     pairs: 1,
     salePrice: 0,
     costPrice: 0,
@@ -167,18 +275,27 @@ function pushProduct(
 
 export function parseProducts(text: string): CaptureProduct[] {
   const products: CaptureProduct[] = [];
+  // Solo producto: no se aplica repair al texto del header
   const normalized = String(text || '').replace(/\r/g, '\n');
 
   // Soporta | y / : "CALZADO VIVES / TALLA: 41 / COLOR: ARENA"
   const patterns = [
     /([A-ZÁÉÍÓÚÑÜ0-9][A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ._-]{1,48}?)\s*[|\/]\s*TALLA\s*:\s*(\d{2})\s*[|\/]\s*COLOR\s*:\s*([^|\/\n$]+)/gi,
     /([A-ZÁÉÍÓÚÑÜ0-9][A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ._-]{1,48}?)\s*[|\/]\s*COLOR\s*:\s*([^|\/\n$]+)\s*[|\/]\s*TALLA\s*:\s*(\d{2})/gi,
+    new RegExp(
+      `(${MODEL_LABEL_RE.source}[A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ._-]{0,24}?)\\s+TALLA\\s*:?\\s*(\\d{2})\\s+COLOR\\s*:?\\s*([^|\\/\\n$]+)`,
+      'gi',
+    ),
+    new RegExp(
+      `(${MODEL_LABEL_RE.source}[A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ._-]{0,24}?)\\s+COLOR\\s*:?\\s*([^|\\/\\n$]+?)\\s+TALLA\\s*:?\\s*(\\d{2})`,
+      'gi',
+    ),
   ];
 
   for (const [index, lineRe] of patterns.entries()) {
     let match: RegExpExecArray | null;
     while ((match = lineRe.exec(normalized))) {
-      if (index === 0) {
+      if (index === 0 || index === 2) {
         pushProduct(products, match[1], match[2], match[3]);
       } else {
         pushProduct(products, match[1], match[3], match[2]);
@@ -186,9 +303,30 @@ export function parseProducts(text: string): CaptureProduct[] {
     }
   }
 
+  // Multilínea: un bloque por modelo (varios pares = varias líneas)
+  // Solo si la ventana NO usa | o / (esos ya los cubren los patrones de arriba)
+  const modelFindRe = new RegExp(`(${MODEL_LABEL_RE.source})`, 'gi');
+  const modelHits = [...normalized.matchAll(modelFindRe)];
+  for (let i = 0; i < modelHits.length; i += 1) {
+    const hit = modelHits[i];
+    const start = hit.index ?? 0;
+    const end = i + 1 < modelHits.length
+      ? (modelHits[i + 1].index ?? normalized.length)
+      : Math.min(normalized.length, start + 260);
+    const windowText = normalized.slice(start, end);
+    if (/[|\/]/.test(windowText)) continue;
+    if (/TALLA/i.test(hit[0]) && /COLOR/i.test(hit[0])) continue;
+    const sizeMatch = windowText.match(/TALLA\s*:?\s*(\d{2})/i);
+    const colorMatch = windowText.match(
+      /COLOR\s*:?\s*([^\n$|]{2,48}?)(?=\s*(?:\n|\$|TALLA|ID\b|Subtotal|Cant|Total|\d{6,}\s*[-–—]|$))/i,
+    ) || windowText.match(/COLOR\s*:?\s*([^\n$|]{2,48})/i);
+    if (!sizeMatch || !colorMatch) continue;
+    pushProduct(products, hit[1], sizeMatch[1], colorMatch[1]);
+  }
+
   const seen = new Set<string>();
   return products.filter((item) => {
-    const key = `${item.code}|${item.color}|${item.size}`.toLowerCase();
+    const key = `${normalizeCaptureText(item.code)}|${colorSides(item.color).sort().join('|')}|${item.size}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -374,5 +512,43 @@ ID Descripción Precio Precio proveedor Cant Total
 2328588 - CALZADO VIVES / COLOR: GRIS CLARO / TALLA: 41 $ 100.000 $ 55.000 1 $ 100.000
 Subtotal $ 170.430
 Costo del Envío $ 29.570
+Total Orden $ 200.000
+`;
+
+/** Solo productos multilínea (no altera asserts de header). */
+export const SAMPLE_ORDER_CAPTURE_TEXT_PRODUCTS_MULTILINE = `
+ORDEN PARA: JAIME RUBIO
+CALLE 6 #3-171 BARRIO CENTRO, FLORIDA - VALLE
+Telf.: 3168270226
+FINAL_ORDER
+Orden #: 98199558
+Fecha de la Orden: 24/11/2026
+Estatus: ENTREGADO
+Número de Guía: 240066676045
+Compañía de envío: INTERRAPIDISIMO
+CALZADO VIVES
+TALLA: 37
+COLOR: VERDE OLIVA
+$ 100.000 $ 55.000 1 $ 100.000
+CALZADO VIVES
+TALLA: 37
+COLOR: TODO NEGRO
+$ 100.000 $ 55.000 1 $ 100.000
+CALZADO LINNER
+COLOR:TODO NEGRO
+TALLA:40
+$ 100.000 $ 55.000 1 $ 100.000
+CALZADO LINNER
+TALLA:40
+COLOR:AZUL X BLANCO
+$ 100.000 $ 55.000 1 $ 100.000
+FLEX-AIR
+TALLA: 41
+COLOR: MIEL X AZUL
+$ 100.000 $ 55.000 1 $ 100.000
+FLEX-AIR
+TALLA: 41
+COLOR: NEGRO X NARANJA
+$ 100.000 $ 55.000 1 $ 100.000
 Total Orden $ 200.000
 `;

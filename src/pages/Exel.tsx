@@ -48,7 +48,7 @@ import { Modal } from '../components/Modal';
 import { OrderCaptureImport } from '../components/OrderCaptureImport';
 import { COLOMBIA_CITIES, findColombiaCity } from '../data/colombia';
 import type { CaptureParseResult } from '../orderCaptureParse';
-import { normalizeCaptureText } from '../orderCaptureParse';
+import { matchCaptureCatalogReference, normalizeCaptureText } from '../orderCaptureParse';
 
 const TRANSPORTS = ['Interrapidisimo', 'Coordinadora', 'Envia', 'TCC'] as const;
 type Transport = (typeof TRANSPORTS)[number];
@@ -178,38 +178,8 @@ function findCityFromCapture(city: string, department: string) {
 }
 
 function matchCaptureReference(references: Reference[], code: string, color: string, nameHint = '') {
-  const codeKey = normalizeCaptureText(code);
-  const hintKey = normalizeCaptureText(nameHint || code);
-  if (!codeKey && !hintKey) return null;
-  const colorKey = normalizeCaptureText(color);
-  const tokens = Array.from(new Set(
-    `${hintKey} ${codeKey}`
-      .split(/\s+/)
-      .map((part) => part.trim())
-      .filter((part) => part.length > 2 && part !== 'calzado'),
-  ));
-
-  const candidates = references.filter((item) => {
-    const ic = normalizeCaptureText(item.code);
-    const iname = normalizeCaptureText(item.name);
-    if (codeKey && (ic === codeKey || iname === codeKey)) return true;
-    if (hintKey && (ic === hintKey || iname === hintKey)) return true;
-    return tokens.some((token) => (
-      ic === token
-      || iname === token
-      || ic.includes(token)
-      || iname.includes(token)
-      || token.includes(ic)
-    ));
-  });
-  if (!candidates.length) return null;
-  if (!colorKey) return candidates[0];
-  return candidates.find((item) => normalizeCaptureText(item.color) === colorKey)
-    || candidates.find((item) => {
-      const ic = normalizeCaptureText(item.color);
-      return ic.includes(colorKey) || colorKey.includes(ic);
-    })
-    || candidates[0];
+  // Solo catálogo de productos; no altera nombres/ciudad del applyCapture
+  return matchCaptureCatalogReference(references, code, color, nameHint);
 }
 
 function normalizeTransport(value: string) {
