@@ -249,6 +249,7 @@ try {
 
   const {
     SAMPLE_ORDER_CAPTURE_TEXT,
+    SAMPLE_ORDER_CAPTURE_TEXT_VIVES,
     mapCaptureShipStatus,
     parseOrderCaptureText,
     splitPersonName,
@@ -268,6 +269,12 @@ try {
   assert(capture.shipStatus === 'Enviado', 'captura mapea estatus a Enviado');
   assert(capture.salePrice === 200000 && capture.shippingPrice === 29570, 'captura lee venta y envío');
   assert(capture.products.length === 2 && capture.products[0].size === '41', 'captura lee referencias y tallas');
+  const captureVives = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_VIVES);
+  assert(captureVives.transport === 'Interrapidisimo', 'captura VIVES elige Interrapidisimo');
+  assert(captureVives.shipStatus === 'Entregado', 'captura VIVES pone Entregado');
+  assert(captureVives.orderDate === '2026-11-20', 'captura VIVES usa fecha de la orden');
+  assert(captureVives.products.length === 2 && captureVives.products[0].code.includes('VIVES'), 'captura VIVES lee refs con /');
+  assert(captureVives.products[0].size === '41' && captureVives.products[0].color.includes('ARENA'), 'captura VIVES lee talla y color');
 
   const {
     __setCarriersCacheForTests,

@@ -177,20 +177,39 @@ function findCityFromCapture(city: string, department: string) {
   }) || null;
 }
 
-function matchCaptureReference(references: Reference[], code: string, color: string) {
-  const codeKey = String(code || '').trim().toLowerCase();
-  if (!codeKey) return null;
+function matchCaptureReference(references: Reference[], code: string, color: string, nameHint = '') {
+  const codeKey = normalizeCaptureText(code);
+  const hintKey = normalizeCaptureText(nameHint || code);
+  if (!codeKey && !hintKey) return null;
   const colorKey = normalizeCaptureText(color);
-  const sameCode = references.filter((item) => item.code.trim().toLowerCase() === codeKey);
-  if (!sameCode.length) {
-    return references.find((item) => item.code.trim().toLowerCase().includes(codeKey)
-      || codeKey.includes(item.code.trim().toLowerCase())) || null;
-  }
-  if (!colorKey) return sameCode[0];
-  return sameCode.find((item) => normalizeCaptureText(item.color) === colorKey)
-    || sameCode.find((item) => normalizeCaptureText(item.color).includes(colorKey)
-      || colorKey.includes(normalizeCaptureText(item.color)))
-    || sameCode[0];
+  const tokens = Array.from(new Set(
+    `${hintKey} ${codeKey}`
+      .split(/\s+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 2 && part !== 'calzado'),
+  ));
+
+  const candidates = references.filter((item) => {
+    const ic = normalizeCaptureText(item.code);
+    const iname = normalizeCaptureText(item.name);
+    if (codeKey && (ic === codeKey || iname === codeKey)) return true;
+    if (hintKey && (ic === hintKey || iname === hintKey)) return true;
+    return tokens.some((token) => (
+      ic === token
+      || iname === token
+      || ic.includes(token)
+      || iname.includes(token)
+      || token.includes(ic)
+    ));
+  });
+  if (!candidates.length) return null;
+  if (!colorKey) return candidates[0];
+  return candidates.find((item) => normalizeCaptureText(item.color) === colorKey)
+    || candidates.find((item) => {
+      const ic = normalizeCaptureText(item.color);
+      return ic.includes(colorKey) || colorKey.includes(ic);
+    })
+    || candidates[0];
 }
 
 function normalizeTransport(value: string) {
@@ -556,12 +575,14 @@ export function Exel() {
     const cityHit = findCityFromCapture(parsed.city, parsed.department);
     const refLines = parsed.products.length
       ? parsed.products.map((product) => {
-        const ref = matchCaptureReference(references, product.code, product.color);
+        const ref = matchCaptureReference(references, product.code, product.color, product.nameHint);
         return newRefLine(ref?.id || '', String(product.pairs || 1), product.size || '');
       })
       : [newRefLine()];
     const matchedCount = refLines.filter((line) => line.referenceId).length;
+    const sizedCount = refLines.filter((line) => line.size).length;
     const costFromRefs = fabricationFromLines(refLines, references);
+    const transport = normalizeTransport(parsed.transport) || parsed.transport || '';
     setEditingId(null);
     setForm((current) => ({
       ...emptyForm(),
@@ -570,7 +591,7 @@ export function Exel() {
       firstName: parsed.firstName || '',
       lastName: parsed.lastName || '',
       phone: parsed.phone || '',
-      transport: parsed.transport || '',
+      transport,
       advisor: current.advisor || DEFAULT_ADVISOR,
       shipStatus: parsed.shipStatus || 'Enviado',
       costPrice: String(costFromRefs || parsed.costPrice || ''),
@@ -587,6 +608,10 @@ export function Exel() {
       [
         'Captura leída.',
         parsed.guideNumber ? `Guía ${parsed.guideNumber}.` : '',
+        parsed.shipStatus ? `Estado ${parsed.shipStatus}.` : '',
+        transport ? `Transportadora ${transport}.` : '',
+        parsed.orderDate ? `Fecha ${parsed.orderDate}.` : '',
+        sizedCount ? `${sizedCount} talla(s).` : '',
         matchedCount ? `${matchedCount} referencia(s) enlazada(s).` : '',
         missingRefs > 0 ? `${missingRefs} sin match en catálogo: elige la referencia a mano.` : '',
         'Confirma los datos y la asesora antes de guardar.',

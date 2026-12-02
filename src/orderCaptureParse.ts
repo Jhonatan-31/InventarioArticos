@@ -3,6 +3,7 @@ export type CaptureTransport = 'Interrapidisimo' | 'Coordinadora' | 'Envia' | 'T
 
 export type CaptureProduct = {
   code: string;
+  nameHint: string;
   color: string;
   size: string;
   pairs: number;
@@ -60,7 +61,6 @@ export function parseMoneyCapture(value: string) {
   const text = String(value || '');
   const compact = text.replace(/[^\d.,]/g, '');
   if (!compact) return 0;
-  // 200.000 | 200,000 | 200000
   if (/^\d{1,3}(\.\d{3})+$/.test(compact)) {
     return Number(compact.replace(/\./g, '')) || 0;
   }
@@ -81,16 +81,16 @@ export function parseMoneyCapture(value: string) {
 export function mapCaptureShipStatus(raw: string): CaptureShipStatus {
   const text = normalizeCaptureText(raw);
   if (!text) return 'Enviado';
-  if (/devoluc/.test(text)) return 'Devolución';
-  if (/entregad/.test(text)) return 'Entregado';
+  if (/\bdevoluc/.test(text)) return 'Devolución';
+  if (/\bentregad[oa]\b/.test(text)) return 'Entregado';
   if (
-    /intento\s+de\s+entrega|afectad|problema|novedad|retras|demor|fallid|rechaz|sin\s+novedad\s+no/
+    /intento\s+de\s+entrega|afectad|problema|novedad|retras|demor|fallid|rechaz/
       .test(text)
   ) {
     return 'Problema';
   }
   if (
-    /procesamiento|guia\s+generada|generada|preparado|transportadora|terminal|origen|transporte|bodega|transito|tr[aá]nsito|en\s+ruta|despach/
+    /procesamiento|guia\s+generada|generada|preparado|transportadora|terminal|origen|transporte|bodega|transito|en\s+ruta|despach/
       .test(text)
   ) {
     return 'Enviado';
@@ -99,13 +99,12 @@ export function mapCaptureShipStatus(raw: string): CaptureShipStatus {
 }
 
 export function mapCaptureTransport(raw: string): CaptureTransport {
-  const text = normalizeCaptureText(raw)
-    .replace(/[^a-z0-9]/g, '');
+  const text = normalizeCaptureText(raw).replace(/[^a-z0-9]/g, '');
   if (!text) return '';
   if (text.includes('interrapid')) return 'Interrapidisimo';
   if (text.includes('coordinadora')) return 'Coordinadora';
-  if (text.includes('envia') || text.includes('envía')) return 'Envia';
-  if (text === 'tcc' || text.includes('tcc')) return 'TCC';
+  if (text.includes('envia')) return 'Envia';
+  if (text.includes('tcc')) return 'TCC';
   const hit = TRANSPORTS.find((item) => normalizeCaptureText(item).replace(/[^a-z0-9]/g, '') === text);
   return hit || '';
 }
@@ -115,7 +114,7 @@ function captureAfterLabel(text: string, labels: RegExp) {
   return match?.[1]?.replace(/\s+/g, ' ').trim() || '';
 }
 
-function parseOrderDate(raw: string) {
+export function parseOrderDate(raw: string) {
   const text = String(raw || '').trim();
   const m = text.match(/(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2,4})/);
   if (!m) return '';
@@ -138,32 +137,52 @@ function parseCityDepartment(blob: string) {
   return { city: '', department: '' };
 }
 
-function parseProducts(text: string): CaptureProduct[] {
+function cleanProductLabel(value: string) {
+  return String(value || '')
+    .replace(/^\d{4,}\s*[-–—:]?\s*/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function pushProduct(
+  products: CaptureProduct[],
+  label: string,
+  size: string,
+  color: string,
+) {
+  const nameHint = cleanProductLabel(label);
+  if (!nameHint || !size) return;
+  if (/^(id|descripcion|precio|cant|total|calzado)$/i.test(nameHint)) return;
+  const codeToken = nameHint.split(/\s+/).filter((part) => !/^calzado$/i.test(part)).join(' ') || nameHint;
+  products.push({
+    code: codeToken,
+    nameHint,
+    color: color.replace(/\s+/g, ' ').replace(/\s*\$\s*.*$/, '').trim(),
+    size,
+    pairs: 1,
+    salePrice: 0,
+    costPrice: 0,
+  });
+}
+
+export function parseProducts(text: string): CaptureProduct[] {
   const products: CaptureProduct[] = [];
-  // Prefer codes with letters (FLEX-AIR), ignore numeric IDs like 2288891.
+  const normalized = String(text || '').replace(/\r/g, '\n');
+
+  // Soporta | y / : "CALZADO VIVES / TALLA: 41 / COLOR: ARENA"
   const patterns = [
-    /([A-Z][A-Z0-9]*[A-Z][A-Z0-9._-]*)\s*\|\s*TALLA\s*:\s*(\d{2})\s*\|\s*COLOR\s*:\s*([^|\n$]+)/gi,
-    /([A-Z][A-Z0-9]*[A-Z][A-Z0-9._-]*)\s*\|\s*COLOR\s*:\s*([^|\n$]+)\s*\|\s*TALLA\s*:\s*(\d{2})/gi,
+    /([A-ZÁÉÍÓÚÑÜ0-9][A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ._-]{1,48}?)\s*[|\/]\s*TALLA\s*:\s*(\d{2})\s*[|\/]\s*COLOR\s*:\s*([^|\/\n$]+)/gi,
+    /([A-ZÁÉÍÓÚÑÜ0-9][A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ._-]{1,48}?)\s*[|\/]\s*COLOR\s*:\s*([^|\/\n$]+)\s*[|\/]\s*TALLA\s*:\s*(\d{2})/gi,
   ];
-  for (const lineRe of patterns) {
+
+  for (const [index, lineRe] of patterns.entries()) {
     let match: RegExpExecArray | null;
-    while ((match = lineRe.exec(text))) {
-      const code = String(match[1] || '').trim();
-      const size = String(match[2].length === 2 && /^\d{2}$/.test(match[2]) ? match[2] : match[3] || '').trim();
-      const color = String(match[2].length === 2 && /^\d{2}$/.test(match[2]) ? match[3] : match[2] || '')
-        .replace(/\s+/g, ' ')
-        .replace(/\s*\$\s*.*$/, '')
-        .trim();
-      if (!code || !size) continue;
-      if (/^(id|descripcion|precio|cant|total)$/i.test(code)) continue;
-      products.push({
-        code,
-        color,
-        size,
-        pairs: 1,
-        salePrice: 0,
-        costPrice: 0,
-      });
+    while ((match = lineRe.exec(normalized))) {
+      if (index === 0) {
+        pushProduct(products, match[1], match[2], match[3]);
+      } else {
+        pushProduct(products, match[1], match[3], match[2]);
+      }
     }
   }
 
@@ -176,6 +195,36 @@ function parseProducts(text: string): CaptureProduct[] {
   });
 }
 
+function detectTransport(flat: string, labeled: string): CaptureTransport {
+  return mapCaptureTransport(labeled) || mapCaptureTransport(flat);
+}
+
+function detectShipStatus(flat: string, labeled: string): CaptureShipStatus {
+  const fromLabel = mapCaptureShipStatus(labeled);
+  if (labeled && (/\bentregad|\bdevoluc|\bintento|\bproces|\bguia|\bprepar|\bterminal|\btrans/.test(normalizeCaptureText(labeled)))) {
+    return fromLabel;
+  }
+  const text = normalizeCaptureText(flat);
+  // Buscar cerca de "estatus" primero
+  const near = text.match(/estatus\s*:?\s*([a-z0-9 ]{3,40})/);
+  if (near?.[1]) return mapCaptureShipStatus(near[1]);
+  if (/\bentregad[oa]\b/.test(text)) return 'Entregado';
+  if (/\bdevoluc/.test(text)) return 'Devolución';
+  if (/intento\s+de\s+entrega|afectad|problema\s+de\s+env/.test(text)) return 'Problema';
+  return fromLabel || 'Enviado';
+}
+
+function detectOrderDate(flat: string, labeled: string) {
+  const fromLabel = parseOrderDate(labeled);
+  if (fromLabel) return fromLabel;
+  const loose = flat.match(/Fecha[^0-9]{0,48}(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})/i);
+  if (loose?.[1]) return parseOrderDate(loose[1]);
+  // A veces el OCR pone la fecha cerca de Orden #
+  const afterOrder = flat.match(/Orden\s*#[^0-9]{0,30}\d{4,20}[^0-9]{0,40}(\d{1,2}[\/\-.]\d{1,2}[\/\-.]\d{2,4})/i);
+  if (afterOrder?.[1]) return parseOrderDate(afterOrder[1]);
+  return '';
+}
+
 export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
   const raw = String(ocrText || '').replace(/\r/g, '\n');
   const flat = raw.replace(/\n+/g, ' ');
@@ -183,7 +232,7 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
 
   const fullName = captureAfterLabel(
     flat,
-    /ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}?)(?=\s+(?:Cra|Carrera|Calle|Cl\.|Av\.|Avenida|Telf|Tel\.|FINAL_ORDER|Tienda|Orden|#)|$)/i,
+    /ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}?)(?=\s+(?:Cra|Carrera|Calle|Cl\.|Av\.|Avenida|CARRERA|Telf|Tel\.|FINAL_ORDER|Tienda|Orden|#)|$)/i,
   ) || captureAfterLabel(flat, /ORDEN\s*PARA\s*:?\s*([^\n]+)/i);
 
   const { firstName, lastName } = splitPersonName(fullName);
@@ -211,12 +260,12 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
   const statusRaw = captureAfterLabel(
     flat,
     /Estatus\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ]{3,60}?)(?=\s+(?:N[uú]mero\s+de\s+Gu|Compa|Tipo\s+de\s+Env|ID|Descripci)|$)/i,
-  ) || captureAfterLabel(flat, /Estatus\s*:?\s*([^\n]+)/i);
+  ) || captureAfterLabel(flat, /Estatus\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,40})/i);
 
   const transportRaw = captureAfterLabel(
     flat,
-    /Compa[nñ][ií]a\s+de\s+env[ií]o\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ]{3,40}?)(?=\s+(?:Tipo\s+de\s+Env|ID|Descripci|Estatus)|$)/i,
-  ) || captureAfterLabel(flat, /Compa[nñ][ií]a\s+de\s+env[ií]o\s*:?\s*([^\n]+)/i);
+    /Compa[nñ][ií]a\s+de\s+env[ií]o\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ]{3,40}?)(?=\s+(?:Tipo\s+de\s+Env|ID|Descripci|Estatus|Notas)|$)/i,
+  ) || captureAfterLabel(flat, /Compa[nñ][ií]a\s+de\s+env[ií]o\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ]{3,40})/i);
 
   const dateRaw = captureAfterLabel(
     flat,
@@ -233,7 +282,6 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
     || '',
   );
 
-  // City near address line before phone
   let city = '';
   let department = '';
   const addressBlock = captureAfterLabel(
@@ -252,7 +300,6 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
   }
 
   const products = parseProducts(raw);
-  // En líneas de producto suele ir $ venta $ proveedor; el menor es fabricación.
   const pairMoney = [...raw.matchAll(/\$\s*([0-9][0-9.]*)\s+\$\s*([0-9][0-9.]*)/g)];
   const costPrice = pairMoney.reduce((sum, item) => {
     const a = parseMoneyCapture(item[1]);
@@ -260,6 +307,14 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
     if (!a || !b) return sum;
     return sum + Math.min(a, b);
   }, 0);
+
+  const transport = detectTransport(flat, transportRaw);
+  const shipStatus = detectShipStatus(flat, statusRaw);
+  const orderDate = detectOrderDate(flat, dateRaw);
+  if (transport) hints.push(`transport:${transport}`);
+  if (shipStatus) hints.push(`status:${shipStatus}`);
+  if (orderDate) hints.push(`date:${orderDate}`);
+  if (products.length) hints.push(`products:${products.length}`);
 
   return {
     firstName,
@@ -269,9 +324,9 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
     department,
     guideNumber,
     orderNumber,
-    transport: mapCaptureTransport(transportRaw),
-    shipStatus: mapCaptureShipStatus(statusRaw),
-    orderDate: parseOrderDate(dateRaw),
+    transport,
+    shipStatus,
+    orderDate,
     salePrice,
     shippingPrice,
     costPrice,
@@ -296,6 +351,27 @@ Tipo de Envío: CON RECAUDO
 ID Descripción Precio' Precio proveedor Cant Total
 2288891 - FLEX-AIR | TALLA: 41 | COLOR: NEGRO X GRIS $ 100.000 $ 55.000 1 $ 100.000
 2288891 - FLEX-AIR | COLOR: BLANCO X AZUL | TALLA: 41 $ 100.000 $ 55.000 1 $ 100.000
+Subtotal $ 170.430
+Costo del Envío $ 29.570
+Total Orden $ 200.000
+`;
+
+/** Segunda captura real: formato con / y estado ENTREGADO */
+export const SAMPLE_ORDER_CAPTURE_TEXT_VIVES = `
+ORDEN PARA: JORGE ENRIQUE PABON GOMEZ
+CARRERA 46B #80 SUR 65 PRADOS DE MONTE AZUL TORRE 3 APARTAMENTO 2417, SABANETA - ANTIOQUIA
+Telf.: 3187883021
+FINAL_ORDER
+Tienda: WOOCOMERCE-CALZDO EVALOOK
+Orden #: 97715234
+Fecha de la Orden: 20/11/2026
+Estatus: ENTREGADO
+Número de Guía: 240066373290
+Compañía de envío: INTERRAPIDISIMO
+Tipo de Envío: CON RECAUDO
+ID Descripción Precio Precio proveedor Cant Total
+2328588 - CALZADO VIVES / TALLA: 41 / COLOR: ARENA $ 100.000 $ 55.000 1 $ 100.000
+2328588 - CALZADO VIVES / COLOR: GRIS CLARO / TALLA: 41 $ 100.000 $ 55.000 1 $ 100.000
 Subtotal $ 170.430
 Costo del Envío $ 29.570
 Total Orden $ 200.000
