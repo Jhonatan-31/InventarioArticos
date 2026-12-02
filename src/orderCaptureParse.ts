@@ -57,6 +57,58 @@ export function splitPersonName(fullName: string) {
   };
 }
 
+const ADDRESS_START_RE =
+  /^(?:cra|carrera|calle|cl\.?|av\.?|avenida|condominio|barrio|casa|via|vereda|manzana|mz\.?|torre|apto|apartamento|transversal|diagonal|km\.?|reclama|pto\/|urbanizacion|conjunto)/i;
+
+function looksLikeAddressBlob(value: string) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim();
+  if (!text) return true;
+  if (ADDRESS_START_RE.test(text)) return true;
+  if (/\d/.test(text)) return true;
+  if (/\b(?:casa|via|barrio|condominio|calle|carrera)\b/i.test(text)) return true;
+  return false;
+}
+
+/**
+ * Nombre real después de ORDEN PARA — no debe comerse la dirección
+ * (Condominio, Calle, Casa 62, etc.).
+ */
+export function extractOrderPersonName(raw: string) {
+  const text = String(raw || '').replace(/\r/g, '\n');
+  const stop =
+    String.raw`Cra|Carrera|Calle|Cl\.?|Av\.?|Avenida|Condominio|Barrio|Casa\s+\d|Via\b|Vereda|Manzana|Mz\.?|Torre|Apto|Apartamento|Transversal|Diagonal|Km\.?|RECLAMA|PTO\/|Urbanizaci[oó]n|Conjunto|Telf|Tel\.|FINAL_ORDER|Tienda|Orden\s*#|#`;
+
+  const sameLine = text.match(
+    new RegExp(
+      String.raw`ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü][A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{1,78}?)(?=\s*(?:\n|$)|(?:\s+(?:${stop})))`,
+      'i',
+    ),
+  );
+  if (sameLine?.[1]) {
+    const name = sameLine[1].replace(/\s+/g, ' ').trim();
+    if (name && !looksLikeAddressBlob(name)) return name;
+  }
+
+  const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+  const labelIdx = lines.findIndex((line) => /ORDEN\s*PARA\s*:?/i.test(line));
+  if (labelIdx >= 0) {
+    const onLabel = lines[labelIdx].replace(/ORDEN\s*PARA\s*:?\s*/i, '').trim();
+    if (onLabel && !looksLikeAddressBlob(onLabel) && /^[A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}$/.test(onLabel)) {
+      return onLabel.replace(/\s+/g, ' ').trim();
+    }
+    for (let i = labelIdx + 1; i < Math.min(lines.length, labelIdx + 4); i += 1) {
+      const line = lines[i];
+      if (looksLikeAddressBlob(line)) continue;
+      if (/^(?:Telf|Tel\.|FINAL_ORDER|Tienda|Orden)/i.test(line)) break;
+      if (/^[A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}$/.test(line)) {
+        return line.replace(/\s+/g, ' ').trim();
+      }
+    }
+  }
+
+  return '';
+}
+
 export function parseMoneyCapture(value: string) {
   const text = String(value || '');
   const compact = text.replace(/[^\d.,]/g, '');
@@ -551,11 +603,7 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
   const flat = raw.replace(/\n+/g, ' ');
   const hints: string[] = [];
 
-  const fullName = captureAfterLabel(
-    flat,
-    /ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}?)(?=\s+(?:Cra|Carrera|Calle|Cl\.|Av\.|Avenida|CARRERA|Telf|Tel\.|FINAL_ORDER|Tienda|Orden|#)|$)/i,
-  ) || captureAfterLabel(flat, /ORDEN\s*PARA\s*:?\s*([^\n]+)/i);
-
+  const fullName = extractOrderPersonName(raw);
   const { firstName, lastName } = splitPersonName(fullName);
   if (fullName) hints.push(`nombre:${fullName}`);
 
@@ -655,6 +703,24 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
     rawHints: hints,
   };
 }
+
+/** Nombre + dirección tipo condominio (no debe meter la dirección en nombres). */
+export const SAMPLE_ORDER_CAPTURE_TEXT_NAME_ADDRESS = `
+ORDEN PARA: CARLOS ANDRES MEJIA LOPEZ
+CONDOMINIO LOS ALPES CASA 62 VIA AL CLUB DEL COUNTRY, SILVANIA - CUNDINAMARCA
+Telf.: 3212027998
+FINAL_ORDER
+Tienda: WOOCOMERCE-CALZDO EVALOOK
+Orden #: 98199559
+Fecha de la Orden: 24/11/2026
+Estatus: ENTREGADO
+Número de Guía: 240066676054
+Compañía de envío: INTERRAPIDISIMO
+2328588 - CALZADO VIVES / TALLA: 39 / COLOR: VERDE OLIVA $ 100.000 $ 55.000 1 $ 100.000
+2328588 - CALZADO VIVES / TALLA: 37 / COLOR: GRIS $ 100.000 $ 55.000 1 $ 100.000
+Total Orden $ 200.000
+Costo del Envío $ 31.250
+`;
 
 /** Texto de prueba basado en la captura LucidBot/Dropi de referencia. */
 export const SAMPLE_ORDER_CAPTURE_TEXT = `
