@@ -144,6 +144,273 @@ function cleanProductLabel(value: string) {
     .trim();
 }
 
+/** Aliases captura → código de inventario (VIVES, LINNER, AIR-FLEX), tolerante a OCR. */
+const MODEL_ALIAS_RULES: Array<{ re: RegExp; code: string }> = [
+  { re: /\b(?:flex[\s_-]*air|air[\s_-]*flex|flair|lair|elex[\s_-]*air|flexair)\b/i, code: 'AIR-FLEX' },
+  { re: /\b(?:linner|l[i1]nner|inner|inmcr|liner)\b/i, code: 'LINNER' },
+  { re: /calz?ad[oa]\s+(?:linner|inner|inmcr|liner)\b/i, code: 'LINNER' },
+  { re: /\bvives\b/i, code: 'VIVES' },
+  { re: /calz?ad[oa]\s+v(?:ives|es|wes)\b/i, code: 'VIVES' },
+];
+
+/** IDs Dropi frecuentes de Evalook → modelo de inventario (cuando el OCR rompe el nombre). */
+const DROPI_ID_TO_MODEL: Record<string, string> = {
+  '2328588': 'VIVES',
+  '2288874': 'LINNER',
+  '2288891': 'AIR-FLEX',
+};
+
+const MODEL_LABEL_RE =
+  /(?:CALZ?AD[OA]\s+)?(?:VIVES|VES|LINNER|INNER|INMCR|LINER|FLEX[\s_-]*AIR|AIR[\s_-]*FLEX|FLAIR|LAIR|ELEX[\s_-]*AIR)/i;
+
+/** CALZADO VIVES → VIVES | FLEX-AIR → AIR-FLEX | CALZADO LINNER → LINNER */
+export function canonicalizeCaptureModel(label: string) {
+  const cleaned = cleanProductLabel(label);
+  if (!cleaned) return '';
+  const norm = normalizeCaptureText(cleaned);
+  for (const rule of MODEL_ALIAS_RULES) {
+    if (rule.re.test(norm) || rule.re.test(cleaned)) return rule.code;
+  }
+  return cleaned.replace(/^calz?ado\s+/i, '').trim() || cleaned;
+}
+
+/** Corrige ruido típico del OCR en capturas Dropi. */
+export function repairOcrNoise(text: string) {
+  return String(text || '')
+    .replace(/Co[l1I]on/gi, 'COLOR')
+    .replace(/CotoR/gi, 'COLOR')
+    .replace(/COL0R/gi, 'COLOR')
+    .replace(/COLOR(?=[A-ZÁÉÍÓÚÑa-záéíóúñü])/g, 'COLOR:')
+    .replace(/TALLA(?=[0-9OIlJZABS])/gi, 'TALLA:')
+    .replace(/TALLA\s*[;,.]\s*/gi, 'TALLA:')
+    .replace(/COLOR\s*[;,.]\s*/gi, 'COLOR:')
+    .replace(/\bT000\b/gi, 'TODO')
+    .replace(/\bT00D0\b/gi, 'TODO')
+    .replace(/\bTOD0\b/gi, 'TODO')
+    .replace(/\bT0D0\b/gi, 'TODO')
+    .replace(/\b1ODO\b/gi, 'TODO')
+    .replace(/\bIODO\b/gi, 'TODO')
+    .replace(/\bNEGR0\b/gi, 'NEGRO')
+    .replace(/\bBLANC0\b/gi, 'BLANCO')
+    .replace(/\bAZU[L1]\b/gi, 'AZUL')
+    .replace(/\bNARANJ[A0]\b/gi, 'NARANJA')
+    .replace(/\bM\.?EL\b/gi, 'MIEL')
+    .replace(/\bouva\b/gi, 'oliva')
+    .replace(/\bvenpe\b/gi, 'verde');
+}
+
+/** Partes de color: "AZUL X BLANCO" → ["azul","blanco"]; "TODO NEGRO" → ["negro"] */
+export function colorSides(color: string) {
+  const base = normalizeCaptureText(repairOcrNoise(color))
+    .replace(/\btodo\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!base) return [] as string[];
+  return base
+    .split(/\s*[x×+/]\s*|\s+por\s+/i)
+    .map((side) => side.trim())
+    .filter((side) => side && side !== 'x');
+}
+
+function compactColorKey(color: string) {
+  return colorSides(color).join('').replace(/[^a-z0-9]/g, '');
+}
+
+function levenshtein(a: string, b: string) {
+  if (a === b) return 0;
+  if (!a.length) return b.length;
+  if (!b.length) return a.length;
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i += 1) {
+    let prev = i - 1;
+    row[0] = i;
+    for (let j = 1; j <= b.length; j += 1) {
+      const cur = row[j];
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + cost);
+      prev = cur;
+    }
+  }
+  return row[b.length];
+}
+
+/** Coincide color tal cual, al revés, o con OCR aproximado. */
+export function colorsMatchCapture(a: string, b: string) {
+  const sa = colorSides(a).sort();
+  const sb = colorSides(b).sort();
+  if (!sa.length || !sb.length) return false;
+  if (sa.join('|') === sb.join('|')) return true;
+  const fa = sa.join(' ');
+  const fb = sb.join(' ');
+  if (fa === fb) return true;
+  if (fa.includes(fb) || fb.includes(fa)) return true;
+  const ca = compactColorKey(a);
+  const cb = compactColorKey(b);
+  if (!ca || !cb) return false;
+  if (ca === cb || ca.includes(cb) || cb.includes(ca)) return true;
+  const maxLen = Math.max(ca.length, cb.length);
+  if (maxLen >= 6 && levenshtein(ca, cb) / maxLen <= 0.34) return true;
+  return false;
+}
+
+type CaptureRefLike = {
+  id: string;
+  code: string;
+  name: string;
+  color: string;
+};
+
+/**
+ * Une producto OCR con inventario: alias de modelo + color en ambos sentidos.
+ * Si hay color en la captura y ninguno coincide, no fuerza un match incorrecto.
+ */
+export function matchCaptureCatalogReference(
+  references: CaptureRefLike[],
+  code: string,
+  color: string,
+  nameHint = '',
+) {
+  const canon = canonicalizeCaptureModel(code || nameHint);
+  const canonKey = normalizeCaptureText(canon);
+  const codeKey = normalizeCaptureText(code);
+  const hintKey = normalizeCaptureText(nameHint || code);
+  if (!canonKey && !codeKey && !hintKey) return null;
+
+  const tokens = Array.from(new Set(
+    `${hintKey} ${codeKey} ${canonKey}`
+      .split(/[\s/_-]+/)
+      .map((part) => part.trim())
+      .filter((part) => part.length > 2 && part !== 'calzado' && part !== 'flex' && part !== 'air'),
+  ));
+
+  const candidates = references.filter((item) => {
+    const ic = normalizeCaptureText(item.code);
+    const iname = normalizeCaptureText(item.name);
+    const itemCanon = normalizeCaptureText(canonicalizeCaptureModel(item.code || item.name));
+    if (canonKey && (ic === canonKey || iname === canonKey || itemCanon === canonKey)) return true;
+    if (codeKey && (ic === codeKey || iname === codeKey || itemCanon === codeKey)) return true;
+    if (hintKey && (ic === hintKey || iname === hintKey)) return true;
+    return tokens.some((token) => (
+      ic === token
+      || iname === token
+      || itemCanon === token
+      || ic.includes(token)
+      || iname.includes(token)
+      || token.includes(ic)
+    ));
+  });
+  if (!candidates.length) return null;
+
+  const colorKey = String(color || '').trim();
+  if (!colorKey) return candidates[0];
+
+  const exact = candidates.find((item) => colorsMatchCapture(item.color, colorKey));
+  if (exact) return exact;
+
+  // Fuzzy: elige el color de catálogo más cercano al OCR
+  let best: CaptureRefLike | null = null;
+  let bestScore = 0;
+  const needle = compactColorKey(colorKey);
+  for (const item of candidates) {
+    const hay = compactColorKey(item.color);
+    if (!hay || !needle) continue;
+    const maxLen = Math.max(hay.length, needle.length);
+    const score = 1 - levenshtein(hay, needle) / maxLen;
+    if (score > bestScore) {
+      bestScore = score;
+      best = item;
+    }
+  }
+  return bestScore >= 0.55 ? best : null;
+}
+
+function cleanColorValue(value: string) {
+  return repairOcrNoise(value)
+    .replace(/\s+/g, ' ')
+    .replace(/\s*\$\s*.*$/, '')
+    .replace(/\s+(?:Cant|Total|Subtotal|ID|Fulfil|Fulfill)\b.*$/i, '')
+    .trim();
+}
+
+const COLOR_KEYWORDS = [
+  'verde oliva',
+  'todo negro',
+  'gris claro',
+  'azul x blanco',
+  'blanco x azul',
+  'miel x azul',
+  'azul x miel',
+  'negro x naranja',
+  'naranja x negro',
+  'negro x gris',
+  'gris x negro',
+  'verde',
+  'oliva',
+  'negro',
+  'blanco',
+  'azul',
+  'miel',
+  'naranja',
+  'arena',
+  'gris',
+  'claro',
+];
+
+/** Talla tolerante a OCR: TALLAJ7→37, TALLAZO→40, TALLA:4"→41 */
+export function extractOcrSize(blob: string) {
+  const text = repairOcrNoise(blob);
+  const clean = text.match(/TALLA\s*:?\s*([34][0-9])/i);
+  if (clean) return clean[1];
+  const quoted = text.match(/TALLA\s*:?\s*([34])[1Il|"'`´]/i);
+  if (quoted) return `${quoted[1]}1`;
+  const messy = text.match(/TALLA\s*:?\s*([0-9OIlJZABS"']{1,2})/i);
+  if (!messy) return '';
+  const mapped = messy[1]
+    .toUpperCase()
+    .replace(/O/g, '0')
+    .replace(/[IL|"'`´]/g, '1')
+    .replace(/Z/g, '4')
+    .replace(/A/g, '4')
+    .replace(/J/g, '3')
+    .replace(/B/g, '8')
+    .replace(/S/g, '5');
+  if (/^[34][0-9]$/.test(mapped)) return mapped;
+  return '';
+}
+
+/** Color tolerante a OCR: COLORAZUL, CotoR:T000 NEGRO, Co1on… */
+export function extractOcrColor(blob: string) {
+  const text = repairOcrNoise(blob);
+  const labeled = text.match(
+    /COLOR\s*:?\s*([A-ZÁÉÍÓÚÑÜ0-9][A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 X×._-]{1,48})/i,
+  );
+  if (labeled?.[1]) {
+    const cleaned = cleanColorValue(labeled[1]);
+    if (cleaned.length >= 3) return cleaned;
+  }
+
+  const norm = normalizeCaptureText(text);
+  for (const word of COLOR_KEYWORDS) {
+    if (norm.includes(word)) {
+      if (word.includes('x') || word.includes(' ')) return word.toUpperCase();
+    }
+  }
+  const found: string[] = [];
+  for (const word of ['todo', 'verde', 'oliva', 'negro', 'blanco', 'azul', 'miel', 'naranja', 'arena', 'gris', 'claro']) {
+    if (new RegExp(`\\b${word}\\b`, 'i').test(norm)) found.push(word.toUpperCase());
+  }
+  if (found.includes('VERDE') && found.includes('OLIVA')) return 'VERDE OLIVA';
+  if (found.includes('TODO') && found.includes('NEGRO')) return 'TODO NEGRO';
+  if (found.includes('AZUL') && found.includes('BLANCO')) return 'AZUL X BLANCO';
+  if (found.includes('MIEL') && found.includes('AZUL')) return 'MIEL X AZUL';
+  if (found.includes('NEGRO') && found.includes('NARANJA')) return 'NEGRO X NARANJA';
+  if (found.includes('NEGRO') && found.includes('GRIS')) return 'NEGRO X GRIS';
+  if (found.includes('GRIS') && found.includes('CLARO')) return 'GRIS CLARO';
+  if (found.includes('NEGRO')) return 'NEGRO';
+  if (found.includes('ARENA')) return 'ARENA';
+  return '';
+}
+
 function pushProduct(
   products: CaptureProduct[],
   label: string,
@@ -153,12 +420,14 @@ function pushProduct(
   const nameHint = cleanProductLabel(label);
   if (!nameHint || !size) return;
   if (/^(id|descripcion|precio|cant|total|calzado)$/i.test(nameHint)) return;
-  const codeToken = nameHint.split(/\s+/).filter((part) => !/^calzado$/i.test(part)).join(' ') || nameHint;
+  const cleanedColor = cleanColorValue(color);
+  const code = canonicalizeCaptureModel(nameHint);
+  if (!code) return;
   products.push({
-    code: codeToken,
+    code,
     nameHint,
-    color: color.replace(/\s+/g, ' ').replace(/\s*\$\s*.*$/, '').trim(),
-    size,
+    color: cleanedColor,
+    size: String(size).trim(),
     pairs: 1,
     salePrice: 0,
     costPrice: 0,
@@ -167,18 +436,27 @@ function pushProduct(
 
 export function parseProducts(text: string): CaptureProduct[] {
   const products: CaptureProduct[] = [];
-  const normalized = String(text || '').replace(/\r/g, '\n');
+  const normalized = repairOcrNoise(String(text || '').replace(/\r/g, '\n'));
 
   // Soporta | y / : "CALZADO VIVES / TALLA: 41 / COLOR: ARENA"
   const patterns = [
     /([A-ZÁÉÍÓÚÑÜ0-9][A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ._-]{1,48}?)\s*[|\/]\s*TALLA\s*:\s*(\d{2})\s*[|\/]\s*COLOR\s*:\s*([^|\/\n$]+)/gi,
     /([A-ZÁÉÍÓÚÑÜ0-9][A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ._-]{1,48}?)\s*[|\/]\s*COLOR\s*:\s*([^|\/\n$]+)\s*[|\/]\s*TALLA\s*:\s*(\d{2})/gi,
+    // Misma línea sin separadores: "CALZADO VIVES TALLA: 37 COLOR: VERDE OLIVA"
+    new RegExp(
+      `(${MODEL_LABEL_RE.source}[A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ._-]{0,24}?)\\s+TALLA\\s*:?\\s*(\\d{2})\\s+COLOR\\s*:?\\s*([^\\n$]+)`,
+      'gi',
+    ),
+    new RegExp(
+      `(${MODEL_LABEL_RE.source}[A-ZÁÉÍÓÚÑÜa-záéíóúñü0-9 ._-]{0,24}?)\\s+COLOR\\s*:?\\s*([^\\n$]+?)\\s+TALLA\\s*:?\\s*(\\d{2})`,
+      'gi',
+    ),
   ];
 
   for (const [index, lineRe] of patterns.entries()) {
     let match: RegExpExecArray | null;
     while ((match = lineRe.exec(normalized))) {
-      if (index === 0) {
+      if (index === 0 || index === 2) {
         pushProduct(products, match[1], match[2], match[3]);
       } else {
         pushProduct(products, match[1], match[3], match[2]);
@@ -186,9 +464,52 @@ export function parseProducts(text: string): CaptureProduct[] {
     }
   }
 
+  function sizeFallback(codeHint: string, size: string) {
+    if (size) return size;
+    const code = canonicalizeCaptureModel(codeHint);
+    const prev = [...products].reverse().find((item) => item.code === code && item.size);
+    return prev?.size || '';
+  }
+
+  // Un bloque por cada aparición del modelo (varios pares = varias referencias)
+  const modelFindRe = new RegExp(`(${MODEL_LABEL_RE.source})`, 'gi');
+  const modelHits = [...normalized.matchAll(modelFindRe)];
+  for (let i = 0; i < modelHits.length; i += 1) {
+    const hit = modelHits[i];
+    const start = hit.index ?? 0;
+    const end = i + 1 < modelHits.length
+      ? (modelHits[i + 1].index ?? normalized.length)
+      : Math.min(normalized.length, start + 260);
+    const windowText = normalized.slice(start, end);
+    const color = extractOcrColor(windowText);
+    const size = sizeFallback(hit[1], extractOcrSize(windowText));
+    if (!size) continue;
+    pushProduct(products, hit[1], size, color);
+  }
+
+  // Fallback por ID Dropi cuando el OCR destroza el nombre (ej. FLEX-AIR → ELENA)
+  const idHits = [...normalized.matchAll(/\b(2328588|2288874|2288891)\b/g)];
+  for (let i = 0; i < idHits.length; i += 1) {
+    const hit = idHits[i];
+    const model = DROPI_ID_TO_MODEL[hit[1]];
+    if (!model) continue;
+    const start = hit.index ?? 0;
+    const end = i + 1 < idHits.length
+      ? (idHits[i + 1].index ?? normalized.length)
+      : Math.min(normalized.length, start + 220);
+    const windowText = normalized.slice(start, end);
+    const color = extractOcrColor(windowText);
+    const size = sizeFallback(model, extractOcrSize(windowText));
+    if (!size || !color) continue;
+    pushProduct(products, model, size, color);
+  }
+
   const seen = new Set<string>();
   return products.filter((item) => {
-    const key = `${item.code}|${item.color}|${item.size}`.toLowerCase();
+    const colorKey = item.color
+      ? colorSides(item.color).sort().join('|')
+      : `nocolor-${seen.size}`;
+    const key = `${normalizeCaptureText(item.code)}|${colorKey}|${item.size}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;
@@ -375,4 +696,107 @@ ID Descripción Precio Precio proveedor Cant Total
 Subtotal $ 170.430
 Costo del Envío $ 29.570
 Total Orden $ 200.000
+`;
+
+/** Captura multilínea real: VIVES / LINNER / FLEX-AIR → AIR-FLEX + colores reversibles */
+export const SAMPLE_ORDER_CAPTURE_TEXT_MULTILINE = `
+ORDEN PARA: JAIME RUBIO
+CALLE 6 #3-171 BARRIO CENTRO, FLORIDA - VALLE
+Telf.: 3168270226
+FINAL_ORDER
+Tienda: WOOCOMERCE-CALZDO EVALOOK
+Orden #: 98199558
+Fecha de la Orden: 24/11/2026
+Estatus: ENTREGADO
+Número de Guía: 240066676045
+Compañía de envío: INTERRAPIDISIMO
+Tipo de Envío: CON RECAUDO
+ID Descripción Precio Precio proveedor Cant Total
+2328588 -
+CALZADO VIVES
+TALLA: 37
+COLOR: VERDE OLIVA
+$ 100.000 $ 55.000 1 $ 100.000
+2328588 -
+CALZADO VIVES
+TALLA: 37
+COLOR: TODO NEGRO
+$ 100.000 $ 55.000 1 $ 100.000
+2288874 -
+CALZADO LINNER
+COLOR:TODO NEGRO
+TALLA:40
+$ 100.000 $ 55.000 1 $ 100.000
+2288874 -
+CALZADO LINNER
+TALLA:40
+COLOR:AZUL X BLANCO
+$ 100.000 $ 55.000 1 $ 100.000
+2288891 -
+FLEX-AIR
+TALLA: 41
+COLOR: MIEL X AZUL
+$ 100.000 $ 55.000 1 $ 100.000
+2288891 -
+FLEX-AIR
+TALLA: 41
+COLOR: NEGRO X NARANJA
+$ 100.000 $ 55.000 1 $ 100.000
+Subtotal $ 170.430
+Costo del Envío $ 29.570
+Total Orden $ 200.000
+`;
+
+/** OCR real ruidoso (Tesseract) — debe recuperar 2 VIVES + 2 LINNER */
+export const SAMPLE_ORDER_CAPTURE_TEXT_OCR_NOISY = `
+JAIME RUBIO
+CALLE 6 3.171 BARRO CENTRO, FLORA - VALE Fecha de la Orden: 24/11/2026
+Telf.: 3168270226
+Tipo de orden: FINAL_ORDER
+Tienda WOOCOMERCE-CALZDO EVALOOK
+Orden #: 98199558
+Estatus: ENTREGADO
+Número de Guía: 240066676045
+Compañía de envío: INTERRAPIDISIMO
+CALZADO VIVES
+2320508 -  TALLAJ7 $ 100.000 $ 55.000 1 $100.000
+Co1onvenpE ouva
+CALZADO VIVES
+2328588- -TALLA:37 $ 100.000 $ 55.000 1 $100.000
+CotoR:T000 NEGRO
+Costo del Emvo $ 29570
+Total Orden $ 200.000
+
+NELSON MURILLO MORENO
+QUIBDO - CHOCO
+Telf.: 3122251469
+Número de Guía: 240067298102
+Compañía de envío: INTERRAPIDISIMO
+CALZADO LINNER
+2208074 - COLOR:TODO NEGRO $ 100.000 $55.000 1 $ 100.000
+TALLAZO
+CALZADO LINNER
+2288874- — TALLA:40 $ 100.000 $55.000 1 $ 100.000
+COLORAZUL X BLANCO
+Costo del Envio $ 31250
+Total Orden $ 200.000
+
+CALADO VES
+2328588 - TALLA:37
+COLOR VERDE OLIVA
+CALZADO VIVES
+TALLA:37
+COLOR:1ODO NEGRO
+CALADO INMCR
+COLOR:TODO NEGRO
+TALLA:40
+CalADO INNER
+TALLA:40
+COLOR:AZUL X BLANCO
+FLAIR
+TALLA:4"
+COLOR MIEL X AZUL
+FLAIR
+TALLA:41
+COLOR NEGRO X NARANJA
 `;

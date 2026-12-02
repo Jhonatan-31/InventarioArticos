@@ -249,8 +249,15 @@ try {
 
   const {
     SAMPLE_ORDER_CAPTURE_TEXT,
+    SAMPLE_ORDER_CAPTURE_TEXT_MULTILINE,
+    SAMPLE_ORDER_CAPTURE_TEXT_OCR_NOISY,
     SAMPLE_ORDER_CAPTURE_TEXT_VIVES,
+    canonicalizeCaptureModel,
+    colorsMatchCapture,
+    extractOcrColor,
+    extractOcrSize,
     mapCaptureShipStatus,
+    matchCaptureCatalogReference,
     parseOrderCaptureText,
     splitPersonName,
   } = await import('../src/orderCaptureParse.ts');
@@ -261,6 +268,16 @@ try {
   assert(mapCaptureShipStatus('INTENTO DE ENTREGA') === 'Problema', 'intento → Problema');
   assert(mapCaptureShipStatus('ENTREGADO') === 'Entregado', 'entregado → Entregado');
   assert(mapCaptureShipStatus('DEVOLUCION') === 'Devolución', 'devolución → Devolución');
+  assert(canonicalizeCaptureModel('CALZADO VIVES') === 'VIVES', 'alias CALZADO VIVES → VIVES');
+  assert(canonicalizeCaptureModel('CALZADO LINNER') === 'LINNER', 'alias CALZADO LINNER → LINNER');
+  assert(canonicalizeCaptureModel('FLEX-AIR') === 'AIR-FLEX', 'alias FLEX-AIR → AIR-FLEX');
+  assert(canonicalizeCaptureModel('CALADO VES') === 'VIVES', 'alias OCR CALADO VES → VIVES');
+  assert(canonicalizeCaptureModel('CALADO INNER') === 'LINNER', 'alias OCR INNER → LINNER');
+  assert(canonicalizeCaptureModel('FLAIR') === 'AIR-FLEX', 'alias OCR FLAIR → AIR-FLEX');
+  assert(extractOcrSize('TALLA:4"') === '41', 'OCR TALLA:4" → 41');
+  assert(colorsMatchCapture('AZUL X BLANCO', 'BLANCO X AZUL'), 'color reversible azul/blanco');
+  assert(colorsMatchCapture('TODO NEGRO', 'NEGRO'), 'color TODO NEGRO ≈ NEGRO');
+  assert(colorsMatchCapture('MIEL X AZUL', 'AZUL X MIEL'), 'color reversible miel/azul');
   const capture = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT);
   assert(capture.firstName === 'José María' && capture.lastName === 'Díaz Sáenz', 'captura parte nombres correctamente');
   assert(capture.phone === '3122675759', 'captura lee el celular');
@@ -269,12 +286,52 @@ try {
   assert(capture.shipStatus === 'Enviado', 'captura mapea estatus a Enviado');
   assert(capture.salePrice === 200000 && capture.shippingPrice === 29570, 'captura lee venta y envío');
   assert(capture.products.length === 2 && capture.products[0].size === '41', 'captura lee referencias y tallas');
+  assert(capture.products[0].code === 'AIR-FLEX', 'FLEX-AIR de captura se canónica a AIR-FLEX');
   const captureVives = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_VIVES);
   assert(captureVives.transport === 'Interrapidisimo', 'captura VIVES elige Interrapidisimo');
   assert(captureVives.shipStatus === 'Entregado', 'captura VIVES pone Entregado');
   assert(captureVives.orderDate === '2026-11-20', 'captura VIVES usa fecha de la orden');
-  assert(captureVives.products.length === 2 && captureVives.products[0].code.includes('VIVES'), 'captura VIVES lee refs con /');
+  assert(captureVives.products.length === 2 && captureVives.products[0].code === 'VIVES', 'captura VIVES lee refs con /');
   assert(captureVives.products[0].size === '41' && captureVives.products[0].color.includes('ARENA'), 'captura VIVES lee talla y color');
+  const captureMulti = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_MULTILINE);
+  assert(captureMulti.products.length >= 6, 'captura multilínea lee VIVES+LINNER+AIR-FLEX');
+  assert(captureMulti.products.some((p) => p.code === 'VIVES' && p.size === '37' && /verde\s+oliva/i.test(p.color)), 'multilínea VIVES verde oliva');
+  assert(captureMulti.products.some((p) => p.code === 'LINNER' && p.size === '40' && /azul/i.test(p.color) && /blanco/i.test(p.color)), 'multilínea LINNER azul x blanco');
+  assert(captureMulti.products.some((p) => p.code === 'AIR-FLEX' && p.size === '41' && /miel/i.test(p.color)), 'multilínea FLEX-AIR → AIR-FLEX');
+  const catalogRefs = [
+    { id: 'r1', code: 'VIVES', name: 'Vives', color: 'VERDE OLIVA' },
+    { id: 'r2', code: 'VIVES', name: 'Vives', color: 'NEGRO' },
+    { id: 'r3', code: 'LINNER', name: 'Linner', color: 'NEGRO' },
+    { id: 'r4', code: 'LINNER', name: 'Linner', color: 'BLANCO X AZUL' },
+    { id: 'r5', code: 'AIR-FLEX', name: 'Air Flex', color: 'AZUL X MIEL' },
+    { id: 'r6', code: 'AIR-FLEX', name: 'Air Flex', color: 'NEGRO X NARANJA' },
+  ];
+  assert(matchCaptureCatalogReference(catalogRefs, 'CALZADO VIVES', 'VERDE OLIVA', 'CALZADO VIVES')?.id === 'r1', 'match VIVES.verde oliva');
+  assert(matchCaptureCatalogReference(catalogRefs, 'LINNER', 'AZUL X BLANCO', 'CALZADO LINNER')?.id === 'r4', 'match LINNER color al revés');
+  assert(matchCaptureCatalogReference(catalogRefs, 'FLEX-AIR', 'MIEL X AZUL', 'FLEX-AIR')?.id === 'r5', 'match AIR-FLEX color reversible');
+  assert(matchCaptureCatalogReference(catalogRefs, 'LINNER', 'TODO NEGRO', 'CALZADO LINNER')?.id === 'r3', 'match LINNER todo negro');
+  assert(extractOcrSize('TALLAJ7') === '37', 'OCR TALLAJ7 → 37');
+  assert(extractOcrSize('TALLAZO') === '40', 'OCR TALLAZO → 40');
+  assert(extractOcrColor('CotoR:T000 NEGRO') === 'TODO NEGRO', 'OCR CotoR T000 → TODO NEGRO');
+  assert(extractOcrColor('COLORAZUL X BLANCO').includes('AZUL'), 'OCR COLORAZUL → AZUL');
+  const captureNoisy = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_OCR_NOISY);
+  assert(captureNoisy.products.filter((p) => p.code === 'VIVES').length >= 2, 'OCR ruidoso crea 2+ líneas VIVES');
+  assert(captureNoisy.products.filter((p) => p.code === 'LINNER').length >= 2, 'OCR ruidoso crea 2+ líneas LINNER');
+  assert(captureNoisy.products.filter((p) => p.code === 'AIR-FLEX').length >= 2, 'OCR ruidoso crea 2+ líneas AIR-FLEX');
+  assert(captureNoisy.products.length >= 4, 'OCR ruidoso agrega varias referencias (un par = una línea)');
+  assert(captureNoisy.products.every((p) => p.size), 'OCR ruidoso rellena talla en cada par');
+  assert(
+    captureNoisy.products.some((p) => p.code === 'VIVES' && colorsMatchCapture(p.color, 'VERDE OLIVA')),
+    'OCR ruidoso recupera verde oliva',
+  );
+  assert(
+    captureNoisy.products.some((p) => p.code === 'LINNER' && colorsMatchCapture(p.color, 'BLANCO X AZUL')),
+    'OCR ruidoso recupera azul/blanco reversible',
+  );
+  assert(
+    captureNoisy.products.some((p) => p.code === 'AIR-FLEX' && colorsMatchCapture(p.color, 'MIEL X AZUL')),
+    'OCR ruidoso recupera FLAIR miel x azul',
+  );
 
   const {
     __setCarriersCacheForTests,
