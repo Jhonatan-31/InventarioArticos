@@ -337,7 +337,9 @@ export function matchCaptureCatalogReference(
 function cleanProductColor(value: string) {
   return String(value || '')
     .replace(/\s+/g, ' ')
-    .replace(/\s*[|\/]\s*$/g, '')
+    .replace(/\s*[|\/]\s*TALLA\b.*$/i, '')
+    .replace(/\s*TALLA\s*:?\s*\d{2}.*$/i, '')
+    .replace(/\s*[|\/].*$/g, '')
     .replace(/\s*\$\s*.*$/, '')
     .replace(/\s+(?:Cant|Total|Subtotal|ID)\b.*$/i, '')
     .trim();
@@ -363,6 +365,83 @@ function pushProduct(
     salePrice: 0,
     costPrice: 0,
   });
+}
+
+/** Todos los pares TALLA/COLOR dentro de un bloque (no solo el primero). */
+function findAllSizeColorPairs(windowText: string) {
+  const pairs: Array<{ size: string; color: string }> = [];
+  const blockRe =
+    /TALLA\s*:?\s*(\d{2})\s*(?:\n|\s)+COLOR\s*:?\s*([^\n$|]{2,48})|COLOR\s*:?\s*([^\n$|]{2,48}?)\s*(?:\n|\s)+TALLA\s*:?\s*(\d{2})/gi;
+  let match: RegExpExecArray | null;
+  while ((match = blockRe.exec(windowText))) {
+    if (match[1] && match[2]) {
+      pairs.push({ size: match[1], color: match[2] });
+    } else if (match[3] && match[4]) {
+      pairs.push({ size: match[4], color: match[3] });
+    }
+  }
+  return pairs;
+}
+
+/**
+ * Formato Dropi multilínea: cada par en líneas propias.
+ * Mantiene el último modelo visto para el siguiente bloque TALLA/COLOR.
+ */
+function parseLineOrientedProducts(text: string, products: CaptureProduct[]) {
+  const lines = String(text || '')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  let model = '';
+  let size = '';
+  let color = '';
+  const modelRe = new RegExp(`(${MODEL_LABEL_RE.source})`, 'i');
+
+  const tryCommit = () => {
+    if (!model || !size || !color) return;
+    pushProduct(products, model, size, color);
+    size = '';
+    color = '';
+  };
+
+  for (const line of lines) {
+    if (/^(Subtotal|Costo del Env|Total Orden|Fulfillment|Notas|Historial)\b/i.test(line)) break;
+
+    // Filas con | o / ya las resuelven los patrones de una línea
+    if (/[|\/]/.test(line) && /TALLA/i.test(line) && /COLOR/i.test(line)) {
+      const slashModel = line.match(modelRe);
+      if (slashModel) {
+        tryCommit();
+        model = slashModel[1];
+        size = '';
+        color = '';
+      }
+      continue;
+    }
+
+    const modelHit = line.match(modelRe);
+    if (modelHit) {
+      tryCommit();
+      model = modelHit[1];
+    }
+
+    const sizeHit = line.match(/TALLA\s*:?\s*(\d{2})/i);
+    if (sizeHit) {
+      if (size && color) tryCommit();
+      size = sizeHit[1];
+    }
+
+    const colorHit = line.match(/COLOR\s*:?\s*(.+)$/i);
+    if (colorHit) {
+      if (size && color) tryCommit();
+      color = cleanProductColor(colorHit[1]);
+    }
+
+    if (size && color) tryCommit();
+  }
+  tryCommit();
 }
 
 export function parseProducts(text: string): CaptureProduct[] {
@@ -395,8 +474,10 @@ export function parseProducts(text: string): CaptureProduct[] {
     }
   }
 
-  // Multilínea: un bloque por modelo (varios pares = varias líneas)
-  // Solo si la ventana NO usa | o / (esos ya los cubren los patrones de arriba)
+  // Dropi: líneas separadas (2+ pares aunque OCR repita o omita el modelo)
+  parseLineOrientedProducts(normalized, products);
+
+  // Multilínea por ventana de modelo: TODOS los pares TALLA/COLOR del bloque
   const modelFindRe = new RegExp(`(${MODEL_LABEL_RE.source})`, 'gi');
   const modelHits = [...normalized.matchAll(modelFindRe)];
   for (let i = 0; i < modelHits.length; i += 1) {
@@ -404,10 +485,18 @@ export function parseProducts(text: string): CaptureProduct[] {
     const start = hit.index ?? 0;
     const end = i + 1 < modelHits.length
       ? (modelHits[i + 1].index ?? normalized.length)
-      : Math.min(normalized.length, start + 260);
+      : Math.min(normalized.length, start + 320);
     const windowText = normalized.slice(start, end);
-    if (/[|\/]/.test(windowText)) continue;
-    if (/TALLA/i.test(hit[0]) && /COLOR/i.test(hit[0])) continue;
+    if (/[|\/]/.test(windowText) && /TALLA\s*:?\s*\d{2}\s*[|\/]\s*COLOR|COLOR\s*:?\s*[^|\/\n]+[|\/]\s*TALLA/i.test(windowText)) {
+      continue;
+    }
+    const pairs = findAllSizeColorPairs(windowText);
+    if (pairs.length) {
+      for (const pair of pairs) {
+        pushProduct(products, hit[1], pair.size, pair.color);
+      }
+      continue;
+    }
     const sizeMatch = windowText.match(/TALLA\s*:?\s*(\d{2})/i);
     const colorMatch = windowText.match(
       /COLOR\s*:?\s*([^\n$|]{2,48}?)(?=\s*(?:\n|\$|TALLA|ID\b|Subtotal|Cant|Total|\d{6,}\s*[-–—]|$))/i,
@@ -763,6 +852,51 @@ Número de Guía: 240065842172
 Compañía de envío: INTERRAPIDISIMO
 2328588 - CALZADO VIVES / TALLA: 41 / COLOR: ARENA $ 130.000 $ 55.000 1 $ 130.000
 Total Orden $ 130.000
+`;
+
+/** Dos pares VIVES distintos (mismo ID, color/talla diferentes) en formato Dropi multilínea. */
+export const SAMPLE_ORDER_CAPTURE_TEXT_TWO_PAIRS_MULTILINE = `
+ORDEN PARA: CARLOS BOHORQUEZ
+CONDOMINIO LOS ALPES CASA 62 VIA AL CLUB DEL BOSQUE, SILVANIA - CUNDINAMARCA
+Telf.: 3212027998
+Tipo de orden: FINAL_ORDER
+Tienda: WOOCOMERCE-CALZDO EVALOOK
+Orden #: 98199302
+Fecha de la Orden: 24/11/2026
+Estatus: ENTREGADO
+Número de Guía: 240066676054
+Compañía de envío: INTERRAPIDISIMO
+Tipo de Envío: CON RECAUDO
+2328588 -
+CALZADO VIVES
+TALLA: 39
+COLOR: VERDE OLIVA
+$ 100.000 $ 55.000 1 $ 100.000
+2328588 -
+CALZADO VIVES
+COLOR: GRIS CLARO
+TALLA: 37
+$ 100.000 $ 55.000 1 $ 100.000
+Subtotal $ 168.750
+Costo del Envío $ 31.250
+Total Orden $ 200.000
+`;
+
+/** Un solo rótulo de modelo y dos bloques TALLA/COLOR (OCR omite el 2.º CALZADO VIVES). */
+export const SAMPLE_ORDER_CAPTURE_TEXT_TWO_PAIRS_ONE_LABEL = `
+ORDEN PARA: CARLOS BOHORQUEZ
+SILVANIA - CUNDINAMARCA
+Telf.: 3212027998
+Número de Guía: 240066676054
+Compañía de envío: INTERRAPIDISIMO
+CALZADO VIVES
+TALLA: 39
+COLOR: VERDE OLIVA
+$ 100.000 $ 55.000 1 $ 100.000
+TALLA: 37
+COLOR: GRIS CLARO
+$ 100.000 $ 55.000 1 $ 100.000
+Total Orden $ 200.000
 `;
 
 /** Basura de UI / color no debe entrar como ciudad-depto. */

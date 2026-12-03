@@ -252,6 +252,8 @@ try {
     SAMPLE_ORDER_CAPTURE_TEXT_CITY_DATE_LEAK,
     SAMPLE_ORDER_CAPTURE_TEXT_JUNK_LOCATION,
     SAMPLE_ORDER_CAPTURE_TEXT_PRODUCTS_MULTILINE,
+    SAMPLE_ORDER_CAPTURE_TEXT_TWO_PAIRS_MULTILINE,
+    SAMPLE_ORDER_CAPTURE_TEXT_TWO_PAIRS_ONE_LABEL,
     SAMPLE_ORDER_CAPTURE_TEXT_VIVES,
     analyzeOrderCaptureText,
     canonicalizeCaptureModel,
@@ -311,6 +313,14 @@ try {
   assert(captureMulti.products.filter((p) => p.code === 'VIVES').length === 2, '2 VIVES');
   assert(captureMulti.products.filter((p) => p.code === 'LINNER').length === 2, '2 LINNER');
   assert(captureMulti.products.filter((p) => p.code === 'AIR-FLEX').length === 2, '2 AIR-FLEX');
+  const twoPairs = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_TWO_PAIRS_MULTILINE);
+  assert(twoPairs.products.length === 2, 'dos pares VIVES distintos en multilínea');
+  assert(twoPairs.products.some((p) => p.size === '39' && /verde\s*oliva/i.test(p.color)), 'par 39 VERDE OLIVA');
+  assert(twoPairs.products.some((p) => p.size === '37' && /gris\s*claro/i.test(p.color)), 'par 37 GRIS CLARO');
+  assert(/silvania/i.test(twoPairs.city) && /cundinamarca/i.test(twoPairs.department), 'Silvania header intacto con 2 refs');
+  assert(twoPairs.firstName === 'CARLOS' && twoPairs.lastName === 'BOHORQUEZ', 'nombre Carlos con 2 refs');
+  const twoPairsOneLabel = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_TWO_PAIRS_ONE_LABEL);
+  assert(twoPairsOneLabel.products.length === 2, 'dos pares aunque OCR omita el 2.º rótulo de modelo');
   const junkLoc = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_JUNK_LOCATION);
   assert(!junkLoc.city && !junkLoc.department, 'rechaza Pares/Talla/VERDE como ciudad');
   assert(isJunkCity('Pares Talla Precio ref. Subtotal'), 'isJunkCity UI headers');
