@@ -48,7 +48,12 @@ import { Modal } from '../components/Modal';
 import { OrderCaptureImport } from '../components/OrderCaptureImport';
 import { COLOMBIA_CITIES, findColombiaCity } from '../data/colombia';
 import type { CaptureParseResult } from '../orderCaptureParse';
-import { matchCaptureCatalogReference, normalizeCaptureText } from '../orderCaptureParse';
+import {
+  isJunkCity,
+  isPlausibleDepartment,
+  matchCaptureCatalogReference,
+  normalizeCaptureText,
+} from '../orderCaptureParse';
 
 const TRANSPORTS = ['Interrapidisimo', 'Coordinadora', 'Envia', 'TCC'] as const;
 type Transport = (typeof TRANSPORTS)[number];
@@ -554,7 +559,11 @@ export function Exel() {
   }
 
   function applyCapture(parsed: CaptureParseResult) {
-    const cityHit = findCityFromCapture(parsed.city, parsed.department);
+    const safeCity = parsed.city && !isJunkCity(parsed.city) ? parsed.city : '';
+    const safeDept = parsed.department && isPlausibleDepartment(parsed.department)
+      ? parsed.department
+      : '';
+    const cityHit = findCityFromCapture(safeCity, safeDept);
     const refLines = parsed.products.length
       ? parsed.products.map((product) => {
         const ref = matchCaptureReference(references, product.code, product.color, product.nameHint);
@@ -580,8 +589,8 @@ export function Exel() {
       salePrice: String(parsed.salePrice || ''),
       shippingPrice: String(parsed.shippingPrice || ''),
       orderDate: parsed.orderDate || todayBogota(),
-      city: cityHit?.city || parsed.city || '',
-      department: cityHit?.department || parsed.department || '',
+      city: cityHit?.city || safeCity || '',
+      department: cityHit?.department || safeDept || '',
       cityCode: cityHit?.code || '',
       refLines,
     }));

@@ -1,11 +1,18 @@
 import { useCallback, useRef, useState } from 'react';
 import { createWorker } from 'tesseract.js';
-import { parseOrderCaptureText, type CaptureParseResult } from '../orderCaptureParse';
+import {
+  analyzeOrderCaptureText,
+  scoreCaptureParse,
+  type CaptureParseResult,
+} from '../orderCaptureParse';
 
 type Props = {
   disabled?: boolean;
   onParsed: (result: CaptureParseResult) => void;
 };
+
+/** Tres modos de segmentación para cruzar lecturas antes de escribir el form. */
+const OCR_PASSES = ['6', '4', '3'] as const;
 
 async function fileToImageSource(file: File) {
   return file;
@@ -22,7 +29,7 @@ export function OrderCaptureImport({ disabled, onParsed }: Props) {
   const runOcr = useCallback(async (file: File) => {
     setBusy(true);
     setError('');
-    setNote('Leyendo captura…');
+    setNote('Preparando lectura…');
     setProgress(0);
     const url = URL.createObjectURL(file);
     setPreview(url);
@@ -31,18 +38,50 @@ export function OrderCaptureImport({ disabled, onParsed }: Props) {
       worker = await createWorker('spa', 1, {
         logger: (message) => {
           if (message.status === 'recognizing text' && typeof message.progress === 'number') {
-            setProgress(Math.round(message.progress * 100));
+            // Progreso dentro de la pasada actual (0–100 por pasada)
+            setProgress((prev) => {
+              const passBase = Math.floor(prev / 34) * 34;
+              return Math.min(99, passBase + Math.round(message.progress * 33));
+            });
           }
         },
       });
       const source = await fileToImageSource(file);
-      const { data } = await worker.recognize(source);
-      const parsed = parseOrderCaptureText(data.text || '');
-      if (!parsed.firstName && !parsed.guideNumber && !parsed.salePrice) {
-        throw new Error('No pude leer datos claros de la captura. Prueba con una imagen más nítida.');
+      const texts: string[] = [];
+
+      for (let i = 0; i < OCR_PASSES.length; i += 1) {
+        const pass = i + 1;
+        setNote(`Analizando captura… pasada ${pass}/3`);
+        setProgress(Math.round((i / OCR_PASSES.length) * 100));
+        await worker.setParameters({
+          tessedit_pageseg_mode: OCR_PASSES[i],
+          preserve_interword_spaces: '1',
+        });
+        const { data } = await worker.recognize(source);
+        texts.push(data.text || '');
       }
+
+      setNote('Cuadrando y validando datos…');
+      setProgress(96);
+      const parsed = analyzeOrderCaptureText(texts);
+      const score = scoreCaptureParse(parsed);
+      const hasCore = Boolean(
+        parsed.guideNumber
+        || (parsed.firstName && parsed.phone)
+        || (parsed.city && parsed.department)
+        || parsed.salePrice > 0,
+      );
+      if (!hasCore || score < 15) {
+        throw new Error(
+          'No pude cuadrar datos claros tras 3 lecturas. Prueba con una imagen más nítida o recorta solo la orden.',
+        );
+      }
+
       onParsed(parsed);
-      setNote('Datos cargados. Revisa y confirma en el formulario.');
+      setNote(
+        `Datos cargados tras 3 lecturas (confianza ${score}). Revisa y confirma en el formulario.`,
+      );
+      setProgress(100);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'No se pudo leer la captura.');
       setNote('');
@@ -82,11 +121,12 @@ export function OrderCaptureImport({ disabled, onParsed }: Props) {
     >
       <header className="panel-head">
         <h2>Pegar captura de orden</h2>
-        <span className="muted">Sin IA · OCR local</span>
+        <span className="muted">Sin IA · OCR local ×3</span>
       </header>
       <p className="order-capture-lede">
-        Pega aquí (Ctrl+V) o sube la captura de Dropi/LucidBot. Se rellenan guía, cliente, ciudad,
-        transportadora, estado, precios y referencias para que solo confirmes y elijas asesora.
+        Pega aquí (Ctrl+V) o sube la captura de Dropi/LucidBot. El sistema lee la imagen tres veces,
+        cruza los datos y solo entonces rellena guía, cliente, ciudad, transportadora, estado, precios
+        y referencias para que confirmes y elijas asesora.
       </p>
 
       <div
@@ -131,10 +171,10 @@ export function OrderCaptureImport({ disabled, onParsed }: Props) {
       {busy && (
         <div className="order-capture-progress" aria-live="polite">
           <div className="order-capture-progress-bar" style={{ width: `${Math.max(progress, 8)}%` }} />
-          <span>Analizando… {progress}%</span>
+          <span>{note || 'Analizando…'} {progress}%</span>
         </div>
       )}
-      {note && !error && <p className="order-capture-note">{note}</p>}
+      {note && !error && !busy && <p className="order-capture-note">{note}</p>}
       {error && <p className="form-error">{error}</p>}
     </section>
   );

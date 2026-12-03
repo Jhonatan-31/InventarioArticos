@@ -125,6 +125,17 @@ export function parseOrderDate(raw: string) {
   return `${year}-${month}-${day}`;
 }
 
+const COLOMBIA_DEPARTMENTS = [
+  'amazonas', 'antioquia', 'arauca', 'atlantico', 'bolivar', 'boyaca', 'caldas', 'caqueta',
+  'casanare', 'cauca', 'cesar', 'choco', 'cordoba', 'cundinamarca', 'guainia', 'guaviare',
+  'huila', 'la guajira', 'guajira', 'magdalena', 'meta', 'narino', 'norte de santander',
+  'putumayo', 'quindio', 'risaralda', 'san andres', 'santander', 'sucre', 'tolima',
+  'valle del cauca', 'valle', 'vaupes', 'vichada',
+];
+
+const LOCATION_JUNK_RE =
+  /\b(pares|talla|precio|subtotal|total|ref\.?|verde|negro|azul|miel|naranja|calzado|descripcion|cant|asesora|guia|orden|fecha|estatus|fabricacion|venta|envio|referencia|fulfiliment|subtotal)\b/i;
+
 /** Quita fuga OCR de la columna derecha (Fecha de la Orden, etc.). */
 function scrubLocationPart(value: string) {
   return String(value || '')
@@ -137,6 +148,72 @@ function scrubLocationPart(value: string) {
     .trim();
 }
 
+export function isPlausibleDepartment(department: string) {
+  const n = normalizeCaptureText(department);
+  if (!n || n.length < 3) return false;
+  if (LOCATION_JUNK_RE.test(n)) return false;
+  return COLOMBIA_DEPARTMENTS.some((dept) => (
+    dept === n || dept.startsWith(`${n} `) || n.startsWith(`${dept} `) || dept.includes(n) || n.includes(dept)
+  ));
+}
+
+export function isJunkCity(city: string) {
+  const n = normalizeCaptureText(city);
+  if (!n || n.length < 3) return true;
+  if (LOCATION_JUNK_RE.test(n)) return true;
+  if (/\d/.test(n)) return true;
+  return false;
+}
+
+export function isPlausiblePersonName(name: string) {
+  const cleaned = String(name || '').replace(/\s+/g, ' ').trim();
+  const n = normalizeCaptureText(cleaned);
+  if (!n || n.length < 3) return false;
+  if (LOCATION_JUNK_RE.test(n)) return false;
+  if (/\d/.test(n)) return false;
+  if (/^(cra|carrera|calle|cl\.|av\.|avenida|centro|comercial|barrio|telf|tel\.|orden|fecha|estatus|tienda|final)/.test(n)) {
+    return false;
+  }
+  const parts = cleaned.split(' ').filter(Boolean);
+  return parts.length >= 1 && parts.length <= 6 && parts.every((part) => part.length >= 2);
+}
+
+function acceptCityDepartment(city: string, department: string) {
+  const c = scrubLocationPart(city);
+  const d = scrubLocationPart(department);
+  if (!c || !d) return { city: '', department: '' };
+  if (isJunkCity(c) || !isPlausibleDepartment(d)) return { city: '', department: '' };
+  return { city: c, department: d };
+}
+
+/** Nombre desde ORDEN PARA por líneas (evita que el flat se coma toda la captura). */
+function extractOrdenParaName(raw: string, flat: string) {
+  const lines = String(raw || '')
+    .split(/\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+  for (let i = 0; i < lines.length; i += 1) {
+    const labeled = lines[i].match(/ORDEN\s*PARA\s*:?\s*(.*)$/i);
+    if (!labeled) continue;
+    let name = labeled[1].trim();
+    if (!name && lines[i + 1]) {
+      const next = lines[i + 1];
+      if (!/^(Cra|Carrera|Calle|Cl\.|Av\.|Avenida|Centro|Comercial|Barrio|Telf|Tel\.|FINAL|Tienda|Orden|#|RECLAMA)/i.test(next)) {
+        name = next;
+      }
+    }
+    name = name
+      .replace(/\s+(?:Cra|Carrera|Calle|Cl\.|Av\.|Avenida|CARRERA|Centro|Comercial|Barrio|Condominio|RECLAMA|Telf|Tel\.|FINAL_ORDER|Tienda|Orden\s*#).*$/i, '')
+      .trim();
+    if (isPlausiblePersonName(name)) return name;
+  }
+  const fromFlat = captureAfterLabel(
+    flat,
+    /ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}?)(?=\s+(?:Cra|Carrera|Calle|Cl\.|Av\.|Avenida|CARRERA|Centro|Comercial|Barrio|Condominio|RECLAMA|Telf|Tel\.|FINAL_ORDER|Tienda|Orden|#)|$)/i,
+  );
+  return isPlausiblePersonName(fromFlat) ? fromFlat : '';
+}
+
 function parseCityDepartment(blob: string) {
   // Cortar antes de Fecha de la Orden para no mezclar la columna derecha del capture
   const text = scrubLocationPart(String(blob || '').replace(/\s+/g, ' ').trim());
@@ -147,8 +224,7 @@ function parseCityDepartment(blob: string) {
     let city = scrubLocationPart(dash[1].replace(/,\s*$/, ''));
     const cityBits = city.split(',').map((part) => part.trim()).filter(Boolean);
     if (cityBits.length > 1) city = cityBits[cityBits.length - 1];
-    const department = scrubLocationPart(dash[2]);
-    return { city, department };
+    return acceptCityDepartment(city, dash[2]);
   }
   return { city: '', department: '' };
 }
@@ -384,11 +460,7 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
   const flat = raw.replace(/\n+/g, ' ');
   const hints: string[] = [];
 
-  const fullName = captureAfterLabel(
-    flat,
-    /ORDEN\s*PARA\s*:?\s*([A-ZÁÉÍÓÚÑÜa-záéíóúñü ]{3,80}?)(?=\s+(?:Cra|Carrera|Calle|Cl\.|Av\.|Avenida|CARRERA|Centro|Comercial|Barrio|Condominio|RECLAMA|Telf|Tel\.|FINAL_ORDER|Tienda|Orden|#)|$)/i,
-  ) || captureAfterLabel(flat, /ORDEN\s*PARA\s*:?\s*([^\n]+)/i);
-
+  const fullName = extractOrdenParaName(raw, flat);
   const { firstName, lastName } = splitPersonName(fullName);
   if (fullName) hints.push(`nombre:${fullName}`);
 
@@ -450,16 +522,18 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
       /,\s*([A-ZÁÉÍÓÚÑÜ .']+?)\s*[-–—]\s*([A-ZÁÉÍÓÚÑÜ]{3,40})\b(?=\s+(?:Telf|Tel\.|FINAL|Tienda|Fecha|Estatus|Orden)|$)/i,
     );
     if (cityLine) {
-      city = scrubLocationPart(cityLine[1]);
-      department = scrubLocationPart(cityLine[2]);
+      const accepted = acceptCityDepartment(cityLine[1], cityLine[2]);
+      city = accepted.city;
+      department = accepted.department;
     }
   }
-  // PTO/CIUDAD/DEPTO (reclama en oficina) y último "Ciudad - Depto" antes de Fecha/Telf
+  // PTO/CIUDAD/DEPTO (reclama en oficina) y último "Ciudad - Depto" válido antes de Fecha/Telf
   if (!city) {
     const pto = flat.match(/\bPTO\/([A-ZÁÉÍÓÚÑÜa-záéíóúñü .]+?)\/([A-ZÁÉÍÓÚÑÜa-záéíóúñü .]+?)(?:\/|$)/i);
     if (pto) {
-      city = scrubLocationPart(pto[1]);
-      department = scrubLocationPart(pto[2]);
+      const accepted = acceptCityDepartment(pto[1], pto[2]);
+      city = accepted.city;
+      department = accepted.department;
     }
   }
   if (!city) {
@@ -469,16 +543,17 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
       let c = scrubLocationPart(pairs[i][1].replace(/,\s*$/, ''));
       const bits = c.split(',').map((part) => part.trim()).filter(Boolean);
       if (bits.length > 1) c = bits[bits.length - 1];
-      const d = scrubLocationPart(pairs[i][2]);
-      if (!c || !d) continue;
       if (/^(oficina|reclama|en\s+oficina|fecha|orden|tipo|tienda)/i.test(c)) continue;
-      city = c;
-      department = d;
+      const accepted = acceptCityDepartment(c, pairs[i][2]);
+      if (!accepted.city) continue;
+      city = accepted.city;
+      department = accepted.department;
       break;
     }
   }
-  city = scrubLocationPart(city);
-  department = scrubLocationPart(department);
+  const location = acceptCityDepartment(city, department);
+  city = location.city;
+  department = location.department;
 
   const products = parseProducts(raw);
   const pairMoney = [...raw.matchAll(/\$\s*([0-9][0-9.]*)\s+\$\s*([0-9][0-9.]*)/g)];
@@ -496,6 +571,7 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
   if (shipStatus) hints.push(`status:${shipStatus}`);
   if (orderDate) hints.push(`date:${orderDate}`);
   if (products.length) hints.push(`products:${products.length}`);
+  if (city) hints.push(`city:${city}-${department}`);
 
   return {
     firstName,
@@ -514,6 +590,122 @@ export function parseOrderCaptureText(ocrText: string): CaptureParseResult {
     products,
     rawHints: hints,
   };
+}
+
+function emptyCaptureParse(): CaptureParseResult {
+  return {
+    firstName: '',
+    lastName: '',
+    phone: '',
+    city: '',
+    department: '',
+    guideNumber: '',
+    orderNumber: '',
+    transport: '',
+    shipStatus: 'Enviado',
+    orderDate: '',
+    salePrice: 0,
+    shippingPrice: 0,
+    costPrice: 0,
+    products: [],
+    rawHints: [],
+  };
+}
+
+export function sanitizeCaptureParse(parsed: CaptureParseResult): CaptureParseResult {
+  const location = acceptCityDepartment(parsed.city, parsed.department);
+  const fullName = `${parsed.firstName || ''} ${parsed.lastName || ''}`.trim();
+  const nameOk = isPlausiblePersonName(fullName);
+  return {
+    ...parsed,
+    firstName: nameOk ? parsed.firstName : '',
+    lastName: nameOk ? parsed.lastName : '',
+    city: location.city,
+    department: location.department,
+    phone: String(parsed.phone || '').replace(/\D/g, ''),
+    guideNumber: String(parsed.guideNumber || '').replace(/\D/g, ''),
+  };
+}
+
+export function scoreCaptureParse(parsed: CaptureParseResult): number {
+  const p = sanitizeCaptureParse(parsed);
+  let score = 0;
+  if (p.firstName && p.lastName) score += 25;
+  else if (p.firstName) score += 10;
+  if (p.phone.length >= 10) score += 15;
+  if (p.guideNumber.length >= 8) score += 15;
+  if (p.city && p.department) score += 20;
+  if (p.salePrice > 0) score += 10;
+  if (p.shippingPrice > 0) score += 5;
+  if (p.transport) score += 5;
+  if (p.orderDate) score += 5;
+  if (p.products.length) score += Math.min(20, p.products.length * 8);
+  return score;
+}
+
+export function mergeCaptureParses(parses: CaptureParseResult[]): CaptureParseResult {
+  if (!parses.length) return emptyCaptureParse();
+  const sanitized = parses.map(sanitizeCaptureParse);
+  const scores = sanitized.map(scoreCaptureParse);
+  let bestIdx = 0;
+  for (let i = 1; i < scores.length; i += 1) {
+    if (scores[i] > scores[bestIdx]) bestIdx = i;
+  }
+  const base: CaptureParseResult = { ...sanitized[bestIdx], products: [...sanitized[bestIdx].products] };
+
+  for (const other of sanitized) {
+    if (!base.firstName && other.firstName) {
+      base.firstName = other.firstName;
+      base.lastName = other.lastName;
+    }
+    if (!base.phone && other.phone) base.phone = other.phone;
+    if (!base.guideNumber && other.guideNumber) base.guideNumber = other.guideNumber;
+    if (!base.orderNumber && other.orderNumber) base.orderNumber = other.orderNumber;
+    if (!base.city && other.city) {
+      base.city = other.city;
+      base.department = other.department;
+    }
+    if (!base.transport && other.transport) base.transport = other.transport;
+    if (!base.orderDate && other.orderDate) base.orderDate = other.orderDate;
+    if (!base.salePrice && other.salePrice) base.salePrice = other.salePrice;
+    if (!base.shippingPrice && other.shippingPrice) base.shippingPrice = other.shippingPrice;
+    if (!base.costPrice && other.costPrice) base.costPrice = other.costPrice;
+    if (other.products.length > base.products.length) base.products = [...other.products];
+    if (other.shipStatus && other.shipStatus !== 'Enviado') base.shipStatus = other.shipStatus;
+  }
+
+  const merged = sanitizeCaptureParse(base);
+  merged.rawHints = [
+    ...merged.rawHints,
+    `passes:${sanitized.length}`,
+    `score:${scoreCaptureParse(merged)}`,
+  ];
+  return merged;
+}
+
+/**
+ * Analiza la captura hasta 3 veces (varios OCR o variantes de texto),
+ * cruza resultados y solo entonces entrega datos limpios.
+ */
+export function analyzeOrderCaptureText(ocrTexts: string | string[]): CaptureParseResult {
+  const inputs = (Array.isArray(ocrTexts) ? ocrTexts : [ocrTexts])
+    .map((text) => String(text || '').trim())
+    .filter(Boolean);
+  const primary = inputs[0] || '';
+  const variants: string[] = [];
+  if (inputs.length >= 3) {
+    variants.push(inputs[0], inputs[1], inputs[2]);
+  } else if (inputs.length === 2) {
+    variants.push(inputs[0], inputs[1], inputs[0].replace(/\s{2,}/g, '\n'));
+  } else {
+    variants.push(primary);
+    variants.push(primary.replace(/[|]+/g, '\n'));
+    variants.push(primary.replace(/\s{2,}/g, '\n'));
+  }
+  while (variants.length < 3) variants.push(primary);
+
+  const parsed = variants.slice(0, 3).map((text) => sanitizeCaptureParse(parseOrderCaptureText(text)));
+  return mergeCaptureParses(parsed);
 }
 
 /** Texto de prueba basado en la captura LucidBot/Dropi de referencia. */
@@ -566,6 +758,21 @@ Telf.: 3145512509
 FINAL_ORDER
 Tienda: WOOCOMMERCE-CALZADO EVALOOK
 Orden #: 96858955
+Estatus: ENTREGADO
+Número de Guía: 240065842172
+Compañía de envío: INTERRAPIDISIMO
+2328588 - CALZADO VIVES / TALLA: 41 / COLOR: ARENA $ 130.000 $ 55.000 1 $ 130.000
+Total Orden $ 130.000
+`;
+
+/** Basura de UI / color no debe entrar como ciudad-depto. */
+export const SAMPLE_ORDER_CAPTURE_TEXT_JUNK_LOCATION = `
+ORDEN PARA: ARMANDO RODRIGUEZ SUACHE
+CENTRO COMERCIAL EL CHOCHO, Pares Talla Precio ref. Subtotal - VERDE
+Telf.: 3145512509
+FINAL_ORDER
+Orden #: 96858955
+Fecha de la Orden: 13/11/2026
 Estatus: ENTREGADO
 Número de Guía: 240065842172
 Compañía de envío: INTERRAPIDISIMO

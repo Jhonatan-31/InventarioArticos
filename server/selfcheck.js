@@ -250,14 +250,19 @@ try {
   const {
     SAMPLE_ORDER_CAPTURE_TEXT,
     SAMPLE_ORDER_CAPTURE_TEXT_CITY_DATE_LEAK,
+    SAMPLE_ORDER_CAPTURE_TEXT_JUNK_LOCATION,
     SAMPLE_ORDER_CAPTURE_TEXT_PRODUCTS_MULTILINE,
     SAMPLE_ORDER_CAPTURE_TEXT_VIVES,
+    analyzeOrderCaptureText,
     canonicalizeCaptureModel,
     colorsMatchCapture,
+    isJunkCity,
+    isPlausibleDepartment,
     mapCaptureShipStatus,
     matchCaptureCatalogReference,
     normalizeCaptureText,
     parseOrderCaptureText,
+    scoreCaptureParse,
     splitPersonName,
   } = await import('../src/orderCaptureParse.ts');
   assert(splitPersonName('María Sandoval').firstName === 'María' && splitPersonName('María Sandoval').lastName === 'Sandoval', 'nombre 2 partes');
@@ -276,6 +281,7 @@ try {
   assert(capture.salePrice === 200000 && capture.shippingPrice === 29570, 'captura lee venta y envío');
   assert(capture.products.length === 2 && capture.products[0].size === '41', 'captura lee referencias y tallas');
   assert(capture.products[0].code === 'AIR-FLEX', 'FLEX-AIR canónica a AIR-FLEX (solo productos)');
+  assert(/sincelejo/i.test(capture.city) && /sucre/i.test(capture.department), 'ciudad Sincelejo - Sucre');
   const captureVives = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_VIVES);
   assert(captureVives.transport === 'Interrapidisimo', 'captura VIVES elige Interrapidisimo');
   assert(captureVives.shipStatus === 'Entregado', 'captura VIVES pone Entregado');
@@ -300,10 +306,24 @@ try {
   assert(colorsMatchCapture('TODO NEGRO', 'NEGRO'), 'color TODO NEGRO ≈ NEGRO');
   const captureMulti = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_PRODUCTS_MULTILINE);
   assert(captureMulti.firstName === 'JAIME' && captureMulti.lastName === 'RUBIO', 'multilínea no rompe nombres');
+  assert(/florida/i.test(captureMulti.city) && /valle/i.test(captureMulti.department), 'Florida - Valle válido');
   assert(captureMulti.products.length >= 6, 'multilínea crea varias refs');
   assert(captureMulti.products.filter((p) => p.code === 'VIVES').length === 2, '2 VIVES');
   assert(captureMulti.products.filter((p) => p.code === 'LINNER').length === 2, '2 LINNER');
   assert(captureMulti.products.filter((p) => p.code === 'AIR-FLEX').length === 2, '2 AIR-FLEX');
+  const junkLoc = parseOrderCaptureText(SAMPLE_ORDER_CAPTURE_TEXT_JUNK_LOCATION);
+  assert(!junkLoc.city && !junkLoc.department, 'rechaza Pares/Talla/VERDE como ciudad');
+  assert(isJunkCity('Pares Talla Precio ref. Subtotal'), 'isJunkCity UI headers');
+  assert(!isPlausibleDepartment('VERDE'), 'VERDE no es departamento');
+  assert(junkLoc.firstName === 'ARMANDO RODRIGUEZ' && junkLoc.guideNumber === '240065842172', 'junk location no rompe nombre/guía');
+  const analyzed = analyzeOrderCaptureText([
+    SAMPLE_ORDER_CAPTURE_TEXT_CITY_DATE_LEAK,
+    SAMPLE_ORDER_CAPTURE_TEXT_JUNK_LOCATION,
+    SAMPLE_ORDER_CAPTURE_TEXT_CITY_DATE_LEAK,
+  ]);
+  assert(/cartagena/i.test(analyzed.city) && /^bolivar$/i.test(analyzed.department.trim()), 'analyze 3-pass elige ciudad buena');
+  assert(analyzed.firstName === 'ARMANDO RODRIGUEZ' && analyzed.lastName === 'SUACHE', 'analyze conserva nombre');
+  assert(scoreCaptureParse(analyzed) >= 50, 'analyze score alto con captura buena');
   const catalogRefs = [
     { id: 'r1', code: 'VIVES', name: 'Vives', color: 'VERDE OLIVA' },
     { id: 'r2', code: 'VIVES', name: 'Vives', color: 'NEGRO' },
